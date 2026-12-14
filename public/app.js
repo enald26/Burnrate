@@ -456,7 +456,10 @@
         const reqCol = find(/requests/i);
         const memberCol = find(/is_current_member/i);
         const num = (v) => parseFloat(String(v ?? "").replace(/[^0-9.\-]/g, "")) || 0;
-        if (!emailCol) return alert("Couldn't find an email column. Columns found: " + cols.join(", "));
+        if (cols.includes("usage_date_utc") && cols.includes("cost_usd")) {
+          return alert("This is a Console cost export (API spend per key), not a Team plan usage file.\n\nUpload it under \"Console uploads\" above, with the Console account's name (e.g. Overmind Console).");
+        }
+        if (!emailCol) return alert("Couldn't find an email column, so this doesn't look like a Team plan usage export. Columns found: " + cols.join(", "));
         const agg = new Map();
         for (const row of res.data) {
           const email = String(row[emailCol] || "").trim().toLowerCase();
