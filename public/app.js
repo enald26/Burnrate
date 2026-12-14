@@ -382,6 +382,24 @@
     const teams = DATA.manual.teams || {};
     const month = $("#month").value;
     const monthName = $("#month").selectedOptions[0]?.textContent || month;
+    // Monthly totals across all Team plans: fixed (expected) vs billed (invoices this month).
+    {
+      const rowsT = Object.entries(teams).map(([n, t]) => {
+        const f = teamFixed(n, t);
+        const b = teamCharges(n, month);
+        const billedBy = {};
+        for (const c of b) billedBy[c.currency] = (billedBy[c.currency] || 0) + c.amount;
+        return { n, f, b, billedBy };
+      });
+      const sum = (pick) => { const o = {}; for (const r of rowsT) for (const [cur, v] of Object.entries(pick(r))) o[cur] = (o[cur] || 0) + v; return o; };
+      const fmt = (o) => Object.entries(o).filter(([, v]) => v).map(([cur, v]) => money(v, cur)).join(" + ") || "—";
+      const fixedT = sum((r) => (r.f ? { [r.f.currency]: r.f.amount } : {}));
+      const billedT = sum((r) => r.billedBy);
+      $("#teamTotals").innerHTML = `<thead><tr><th>Team plan</th><th class="num">Fixed / month</th><th class="num">Billed in ${esc(monthName)}</th><th>Invoices</th></tr></thead><tbody>` +
+        rowsT.map((r) => `<tr><td>${esc(r.n)}</td><td class="num">${r.f ? money(r.f.amount, r.f.currency) : '<span class="muted">not set</span>'}</td><td class="num">${fmt(r.billedBy)}</td><td class="small muted">${r.b.length ? r.b.map((c) => esc(c.date.slice(5)) + (c.ref ? " · " + esc(c.ref) : "")).join(", ") : "none yet"}</td></tr>`).join("") +
+        `<tr class="total"><td>Total</td><td class="num">${fmt(fixedT)}</td><td class="num">${fmt(billedT)}</td><td></td></tr></tbody>`;
+    }
+
     const box = $("#teams");
     teamCharts.forEach((c) => c.destroy());
     teamCharts = [];
