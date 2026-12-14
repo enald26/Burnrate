@@ -831,7 +831,11 @@
     const amount = m ? parseFloat(m[2].replace(/,/g, "")) : null;
     let currency = /CA\$|C\$|CAD/i.test(m?.[1] || "") || /\bCAD\b/.test(t) ? "CAD" : "USD";
     // reference: invoice or receipt number
-    const ref = (t.match(/\b(INV-[A-Z0-9-]+)\b/i) || t.match(/(?:receipt|invoice)\s*(?:number|no\.?|#)\s*:?\s*([A-Z0-9][A-Z0-9-]{3,})/i) || [])[1] || "";
+    // Invoice number: "INV-…", or "Invoice number 9AQKWN0Z-0019" (PDF text can split it as "9AQKWN0Z -0019").
+    const refM = t.match(/\b(INV-[A-Z0-9-]+)\b/i)
+      || t.match(/(?:invoice|receipt)\s*(?:number|no\.?|#)\s*:?\s*([A-Z0-9]{4,}(?:\s?-\s?\d{2,})?)/i)
+      || t.match(/^\s*([A-Z0-9]{6,}\s?-\s?\d{3,})\b/m);
+    const ref = refM ? refM[1].replace(/\s+/g, "") : "";
     const vendor = /vectorize|hindsight/i.test(t) ? "Vectorize (Hindsight)" : /anthropic/i.test(t) ? "Anthropic" : (t.trim().split("\n")[0] || "Other").slice(0, 60);
     const billTo = (t.match(/bill to\s+([^\n]+?)(?:\s+invoice details|\n)/i) || [])[1] || "";
     const desc = (t.match(/description[\s\S]*?\n([^\n]+?)\s+\d+\s+\$/i) || [])[1] || "";

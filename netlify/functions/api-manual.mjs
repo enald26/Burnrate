@@ -34,18 +34,21 @@ export default async (req) => {
     }
     case "addCharges": {
       // Bulk add (from invoice PDFs). Skips any invoice number already recorded.
-      const have = new Set(m.charges.map((c) => c.ref).filter(Boolean));
+      // Same invoice = same number, date and amount (older uploads may have a shortened number).
+      const key = (c) => `${c.ref}|${c.date}|${Number(c.amount).toFixed(2)}`;
+      const have = new Set(m.charges.filter((c) => c.ref).map(key));
       let added = 0, skipped = 0;
       for (const c of (body.charges || []).slice(0, 200)) {
         const amount = parseFloat(c.amount);
         const ref = str(c.ref, 80);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(c.date || "") || !isFinite(amount)) { skipped++; continue; }
-        if (ref && have.has(ref)) { skipped++; continue; }
+        const k = key({ ref, date: c.date, amount });
+        if (ref && have.has(k)) { skipped++; continue; }
         m.charges.push({
           id: randomUUID(), date: c.date, vendor: str(c.vendor, 60) || "Other", account: str(c.account, 80),
           amount, currency: str(c.currency, 3).toUpperCase() || "USD", note: str(c.note, 300), ref,
         });
-        if (ref) have.add(ref);
+        if (ref) have.add(k);
         added++;
       }
       m.lastBulk = { added, skipped };
