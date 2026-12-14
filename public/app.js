@@ -385,9 +385,8 @@
   // Starting values from the November card statement; edit on each card.
   const FIXED_DEFAULTS = {
     "Robuso Ventures": { amount: 232.35, currency: "CAD", day: 22, note: "Team plan (Nov: 6 seats, 1 empty)" },
-    "Big Wave Media & Verified Digital": { amount: 933.53, currency: "CAD", day: 25, note: "Big Wave CA$739.90 (15 seats, ~25th) + Verified Digital CA$193.63 (~10th, A Backun's card)" },
+    "Big Wave Media & Verified Digital": { amount: 739.90, currency: "CAD", day: 25, note: "Big Wave org, 15 seats (Nov: 12 seats CA$623.73)" },
     "Big Wave Media": { amount: 739.90, currency: "CAD", day: 25, note: "15 seats (Nov: 12 seats CA$623.73)" },
-    "Verified Digital": { amount: 193.63, currency: "CAD", day: 10, note: "5 seats, A Backun's card" },
     "Overmind v3": { amount: 79.10, currency: "CAD", day: 4, note: "Team plan, 2 seats" },
     "OTM Agent": { amount: 31.64, currency: "CAD", day: 28, note: "Pro plan, otm@bigwavemedia.io" },
   };
