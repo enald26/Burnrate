@@ -166,7 +166,7 @@
     const lastMonthTxt = prevHas ? `Last month ${usd(prevTotal)}` : "No data for last month";
 
     // ---- everything in CAD (estimates for USD amounts) ----
-    const rate = cfg.usd_to_cad || 1.38;          // USD → CAD
+    const rate = cfg.usd_to_cad || 1.45;          // USD → CAD as AMEX actually charges (incl. FX fee; Nov statement averaged ~1.45)
     const hst = cfg.tax_rate != null && cfg.tax_rate !== 0 ? cfg.tax_rate : 0.13; // HST on Anthropic Console top-ups
     const toCAD = (amt, cur) => (cur === "USD" ? amt * rate : amt);
     const consoleCAD = (u) => u * rate * (1 + hst);
@@ -183,8 +183,8 @@
     let teamBilled = 0, teamExpected = 0, teamsPending = [];
     for (const [n, t] of Object.entries(DATA.manual.teams || {})) {
       const b = teamCh.filter((c) => chargeTeam(c) === n);
-      if (b.length) teamBilled += sumCAD(b);
-      else if (isCurrent) { const f = teamFixed(n, t); if (f) { teamExpected += toCAD(f.amount, f.currency); teamsPending.push(n); } }
+      teamBilled += sumCAD(b);
+      if (isCurrent && teamBillPending(n, t, month)) { const f = teamFixed(n, t); teamExpected += toCAD(f.amount, f.currency); teamsPending.push(n); }
     }
 
     const parts = [
@@ -384,12 +384,15 @@
   // ---------- teams ----------
   // Starting values from the November card statement; edit on each card.
   const FIXED_DEFAULTS = {
-    "Robuso Ventures": { amount: 232.35, currency: "CAD", note: "Team plan, billed ~21st (6 seats in Nov, now 5)" },
-    "Big Wave Media & Verified Digital": { amount: 817.36, currency: "CAD", note: "Big Wave CA$623.73 (~24th) + Verified Digital CA$193.63 (~10th, A Backun's card)" },
-    "Overmind v3": { amount: 79.10, currency: "CAD", note: "Team plan, 2 seats, billed ~4th" },
+    "Robuso Ventures": { amount: 232.35, currency: "CAD", day: 22, note: "Team plan (Nov: 6 seats, 1 empty)" },
+    "Big Wave Media & Verified Digital": { amount: 933.53, currency: "CAD", day: 25, note: "Big Wave CA$739.90 (15 seats, ~25th) + Verified Digital CA$193.63 (~10th, A Backun's card)" },
+    "Big Wave Media": { amount: 739.90, currency: "CAD", day: 25, note: "15 seats (Nov: 12 seats CA$623.73)" },
+    "Verified Digital": { amount: 193.63, currency: "CAD", day: 10, note: "5 seats, A Backun's card" },
+    "Overmind v3": { amount: 79.10, currency: "CAD", day: 4, note: "Team plan, 2 seats" },
+    "OTM Agent": { amount: 31.64, currency: "CAD", day: 28, note: "Pro plan, otm@bigwavemedia.io" },
   };
-  // Link a charge to a team by its account name: "Robuso Ventures Inc." → "Robuso Ventures",
-  // "Big Wave Media" or "Verified Digital" → "Big Wave Media & Verified Digital".
+  // Link a charge to a team: a manual pick on the charge wins; otherwise match the account name
+  // ("Robuso Ventures Inc." → "Robuso Ventures", "Big Wave Media" / "Verified Digital" → "Big Wave Media & Verified Digital").
   const norm = (x) => String(x || "").toLowerCase().replace(/\b(inc|llc|ltd|corp|co|team|organization|org)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
   function chargeTeam(c) {
     if (c.team === "-") return null;
@@ -403,6 +406,13 @@
     return null;
   }
   const teamCharges = (name, month) => (DATA.manual.charges || []).filter((c) => c.date.startsWith(month) && chargeTeam(c) === name);
+  // Is this month's regular bill still to come? (No invoice on/after billing day − 3.)
+  function teamBillPending(name, t, month) {
+    const f = teamFixed(name, t);
+    if (!f) return false;
+    const day = f.day || 1;
+    return !teamCharges(name, month).some((c) => +c.date.slice(8, 10) >= day - 3);
+  }
   const teamFixed = (name, t) => (t.fixed !== undefined ? t.fixed : FIXED_DEFAULTS[name] || null);
 
   function teamUsage(t, month) {
@@ -446,7 +456,7 @@
           return `<tr class="clickable" data-row="${esc(r.n)}">
               <td><span class="caret">${a ? (open ? "▾" : "▸") : ""}</span> ${esc(r.n)}</td>
               <td class="num">${r.f ? money(r.f.amount, r.f.currency) : '<span class="muted">not set</span>'}</td>
-              <td class="num">${r.b.length ? fmt(r.billedBy) : '<span class="muted">not yet</span>'}</td>
+              <td class="num">${r.b.length ? fmt(r.billedBy) : ""}${teamBillPending(r.n, teams[r.n], month) && month >= todayUTC().slice(0, 7) ? `<div class="small muted">${money(r.f.amount, r.f.currency)} due ~${r.f.day || "?"}</div>` : !r.b.length ? '<span class="muted">none</span>' : ""}</td>
               <td class="num">${a ? `${a.n} / ${a.of}` : '<span class="muted">—</span>'}</td>
               <td class="small muted">${a ? esc(a.u.metric || "requests") : ""}</td></tr>` +
             (a && open ? `<tr class="detail"><td colspan="5"><table class="members">${members.map((m) => `<tr>
@@ -488,7 +498,7 @@
         <div class="team-body${openCards.has(name) ? "" : " hidden"}">
         <div class="fixed-line">
           <span class="tag ok">Fixed</span>
-          ${fx ? `<b>${money(fx.amount, fx.currency)}/month</b> <span class="muted small">${esc(fx.note || "")}</span>` : '<span class="muted small">No monthly cost set</span>'}
+          ${fx ? `<b>${money(fx.amount, fx.currency)}/month</b>${fx.day ? ` <span class="small">· billed ~${fx.day}${["th","st","nd","rd"][(fx.day % 10 < 4 && Math.floor(fx.day / 10) !== 1) ? fx.day % 10 : 0]}</span>` : ""} <span class="muted small">${esc(fx.note || "")}</span>` : '<span class="muted small">No monthly cost set</span>'}
           <button type="button" class="link fixed-edit">Edit</button>
         </div>
         <div class="fixed-line">
@@ -564,8 +574,9 @@
         if (amt === null) return;
         if (amt.trim() === "") return saveManual({ action: "saveTeam", name, fixed: null });
         const cur = (prompt("Currency (CAD or USD)", fx?.currency || "CAD") || "CAD").trim().toUpperCase();
-        const note = prompt("Note (seats, billing day, card…)", fx?.note || "") ?? "";
-        saveManual({ action: "saveTeam", name, fixed: { amount: amt, currency: cur === "USD" ? "USD" : "CAD", note } });
+        const day = parseInt(prompt("Day of the month it's billed (1-31)", fx?.day || "") || "", 10);
+        const note = prompt("Note (seats, card…)", fx?.note || "") ?? "";
+        saveManual({ action: "saveTeam", name, fixed: { amount: amt, currency: cur === "USD" ? "USD" : "CAD", day: day >= 1 && day <= 31 ? day : null, note } });
       });
       const pbox = el.querySelector(".paste-box");
       el.querySelector(".paste").addEventListener("click", () => { pbox.classList.toggle("hidden"); pbox.querySelector("textarea").focus(); });

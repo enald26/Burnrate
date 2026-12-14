@@ -86,7 +86,8 @@ export default async (req) => {
       if (body.fixed !== undefined) {
         const f = body.fixed || {};
         const amt = parseFloat(f.amount);
-        t.fixed = isFinite(amt) ? { amount: amt, currency: str(f.currency, 3).toUpperCase() || "CAD", note: str(f.note, 200) } : null;
+        const day = parseInt(f.day, 10);
+        t.fixed = isFinite(amt) ? { amount: amt, currency: str(f.currency, 3).toUpperCase() || "CAD", day: day >= 1 && day <= 31 ? day : null, note: str(f.note, 200) } : null;
       }
       if (body.usage !== undefined) {
         // One usage upload per month, so the month menu can show any month.
