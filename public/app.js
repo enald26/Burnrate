@@ -180,7 +180,10 @@
     const fixedRows = Object.entries(DATA.manual.teams || {}).map(([n, t]) => teamFixed(n, t)).filter(Boolean);
     const fixedCAD = fixedRows.filter((f) => f.currency !== "USD").reduce((a, f) => a + f.amount, 0);
     const fixedUSD = fixedRows.filter((f) => f.currency === "USD").reduce((a, f) => a + f.amount, 0);
-    kpis.push({ label: "Team plans (fixed, monthly)", value: [fixedCAD ? money(fixedCAD, "CAD") : "", fixedUSD ? money(fixedUSD, "USD") : ""].filter(Boolean).join(" + ") || "—", sub: `${fixedRows.length} plan${fixedRows.length === 1 ? "" : "s"} · same every month` });
+    const billedTeams = (DATA.manual.charges || []).filter((c) => c.date.startsWith(month) && chargeTeam(c));
+    const billedCAD = billedTeams.filter((c) => c.currency !== "USD").reduce((a, c) => a + c.amount, 0);
+    kpis.push({ label: "Team plans (fixed, monthly)", value: [fixedCAD ? money(fixedCAD, "CAD") : "", fixedUSD ? money(fixedUSD, "USD") : ""].filter(Boolean).join(" + ") || "—",
+      sub: billedTeams.length ? `${money(billedCAD, "CAD")} billed so far this month` : `${fixedRows.length} plan${fixedRows.length === 1 ? "" : "s"} · no invoices this month yet` });
     kpis.push({ label: "Other vendors this month", value: [otherCAD ? money(otherCAD, "CAD") : "", otherUSD ? money(otherUSD, "USD") : ""].filter(Boolean).join(" + ") || "—", sub: `${otherThisMonth.length} charge${otherThisMonth.length === 1 ? "" : "s"} entered` });
     $("#kpis").innerHTML = kpis.map((k) => `<div class="kpi"><div class="label">${esc(k.label)}</div><div class="value">${esc(k.value)}</div><div class="sub">${esc(k.sub || "")}</div></div>`).join("");
 
@@ -349,6 +352,19 @@
     "Big Wave Media & Verified Digital": { amount: 817.36, currency: "CAD", note: "Big Wave CA$623.73 (~24th) + Verified Digital CA$193.63 (~10th, A Backun's card)" },
     "Overmind v3": { amount: 79.10, currency: "CAD", note: "Team plan, 2 seats, billed ~4th" },
   };
+  // Link a charge to a team by its account name: "Robuso Ventures Inc." → "Robuso Ventures",
+  // "Big Wave Media" or "Verified Digital" → "Big Wave Media & Verified Digital".
+  const norm = (x) => String(x || "").toLowerCase().replace(/\b(inc|llc|ltd|corp|co|team|organization|org)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  function chargeTeam(c) {
+    const acct = norm(c.account);
+    if (!acct) return null;
+    for (const name of Object.keys(DATA.manual.teams || {})) {
+      const parts = name.split(/&|\+|,| and /i).map(norm).filter(Boolean);
+      if (parts.some((p) => acct === p || acct.startsWith(p + " ") || p.startsWith(acct + " ") || acct.includes(p))) return name;
+    }
+    return null;
+  }
+  const teamCharges = (name, month) => (DATA.manual.charges || []).filter((c) => c.date.startsWith(month) && chargeTeam(c) === name);
   const teamFixed = (name, t) => (t.fixed !== undefined ? t.fixed : FIXED_DEFAULTS[name] || null);
 
   function teamUsage(t, month) {
@@ -371,6 +387,7 @@
     for (const [name, t0] of Object.entries(teams)) {
       const t = { ...t0, usage: teamUsage(t0, month) };
       const fx = teamFixed(name, t0);
+      const billed = teamCharges(name, month);
       const usage = new Map((t.usage?.rows || []).map((r) => [r.email, r]));
       const emails = [...new Set([...t.roster, ...usage.keys()])];
       const rows = emails.map((e) => ({ email: e, inRoster: t.roster.includes(e), ...(usage.get(e) || { spend: 0, tokens: 0, requests: 0, products: [] }) }))
@@ -389,6 +406,13 @@
           <span class="tag ok">Fixed</span>
           ${fx ? `<b>${money(fx.amount, fx.currency)}/month</b> <span class="muted small">${esc(fx.note || "")}</span>` : '<span class="muted small">No monthly cost set</span>'}
           <button type="button" class="link fixed-edit">Edit</button>
+        </div>
+        <div class="fixed-line">
+          <span class="tag ${billed.length ? "ok" : "warn"}">Billed</span>
+          ${billed.length
+            ? billed.map((c) => `<span>${money(c.amount, c.currency)} on ${esc(c.date.slice(5))}${c.ref ? ` <span class="muted small">${esc(c.ref)}</span>` : ""}</span>`).join(" · ")
+              + (fx && billed.every((c) => c.currency === fx.currency) ? (() => { const d = billed.reduce((a, c) => a + c.amount, 0) - fx.amount; return Math.abs(d) > 1 ? ` <span class="tag warn">${d > 0 ? "+" : ""}${money(d, fx.currency)} vs fixed</span>` : ""; })() : "")
+            : `<span class="muted small">No invoice for ${esc(monthName)} yet. Upload it under Other charges (account = team name).</span>`}
         </div>
         <div class="paste-box hidden">
           <div class="muted small">Copy the <b>Members</b> list from claude.ai → Analytics (click <b>See all</b> first) and paste it here. Each email with the number next to it (Chats, Requests…) is picked up. Saved for ${esc(monthName)}.</div>
@@ -605,7 +629,8 @@
     $("#chargeTable").innerHTML = `<thead><tr><th>Date</th><th>Vendor</th><th>Account</th><th class="num">Amount</th><th>Note</th><th></th></tr></thead><tbody>` +
       (list.length ? list.map((c) => {
         const dup = counts.get(`${c.date}|${c.vendor.toLowerCase()}|${c.amount}|${c.currency}`) > 1;
-        return `<tr><td>${esc(c.date)}</td><td>${esc(c.vendor)}</td><td>${esc(c.account)}</td><td class="num">${money(c.amount, c.currency)}</td><td>${esc(c.note)} ${dup ? '<span class="tag warn">duplicate?</span>' : ""}</td><td><button class="link" data-del="${esc(c.id)}">Delete</button></td></tr>`;
+        const tm = chargeTeam(c);
+        return `<tr><td>${esc(c.date)}</td><td>${esc(c.vendor)}</td><td>${esc(c.account)}${tm ? ` <span class="tag ok" title="Linked to this Team plan">${esc(tm)}</span>` : ""}</td><td class="num">${money(c.amount, c.currency)}</td><td>${esc(c.note)} ${dup ? '<span class="tag warn">duplicate?</span>' : ""}</td><td><button class="link" data-del="${esc(c.id)}">Delete</button></td></tr>`;
       }).join("") : `<tr><td colspan="6" class="muted">No charges entered for this month.</td></tr>`) +
       [...totals].map(([k, v]) => `<tr class="total"><td colspan="3">${esc(k)} total</td><td class="num">${money(v, k.includes("USD") ? "USD" : "CAD")}</td><td colspan="2"></td></tr>`).join("") + `</tbody>`;
     $("#chargeTable").querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => { if (confirm("Delete this charge?")) saveManual({ action: "deleteCharge", id: b.dataset.del }); }));
@@ -698,7 +723,10 @@
     if (m && MONTHS[m[1].toLowerCase()]) date = iso(m[3], MONTHS[m[1].toLowerCase()], m[2]);
     if (!date && (m = t.match(/\b(\d{4})-(\d{2})-(\d{2})\b/))) date = iso(m[1], m[2], m[3]);
     // amount: Total / Amount paid / Amount due
-    m = t.match(/(?:total|amount paid|amount due)\s*:?\s*(CA\$|US\$|C\$|\$|USD|CAD)?\s*([0-9][0-9,]*\.\d{2})/i);
+    // Final amount, tax included: prefer "Amount paid", then "Amount due", then the LAST "Total" (never "Subtotal").
+    const amt = (re) => { const all = [...t.matchAll(re)]; return all.length ? all[all.length - 1] : null; };
+    const moneyRe = "\\s*:?\\s*(CA\\$|US\\$|C\\$|\\$|USD|CAD)?\\s*([0-9][0-9,]*\\.\\d{2})";
+    m = amt(new RegExp("amount paid" + moneyRe, "gi")) || amt(new RegExp("amount due" + moneyRe, "gi")) || amt(new RegExp("(?<![a-z])total" + moneyRe, "gi"));
     const amount = m ? parseFloat(m[2].replace(/,/g, "")) : null;
     let currency = /CA\$|C\$|CAD/i.test(m?.[1] || "") || /\bCAD\b/.test(t) ? "CAD" : "USD";
     // reference: invoice or receipt number
