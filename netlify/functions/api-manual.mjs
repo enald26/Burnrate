@@ -1,0 +1,114 @@
+import { randomUUID } from "node:crypto";
+import { store } from "../../lib/sync.mjs";
+import { authorized, json, unauthorized } from "../../lib/auth.mjs";
+import { SEED_MANUAL } from "../../lib/seed.mjs";
+
+// Data that can't come from an API: Team plan rosters + usage CSV exports,
+// and other vendor charges (Vectorize etc.) typed in from statements.
+export default async (req) => {
+  if (req.method !== "POST") return json({ error: "POST only" }, 405);
+  if (!authorized(req)) return unauthorized();
+
+  let body;
+  try { body = await req.json(); } catch { return json({ error: "Bad JSON" }, 400); }
+
+  const s = store();
+  const m = (await s.get("manual", { type: "json" })) || structuredClone(SEED_MANUAL);
+  m.teams ||= {};
+  m.charges ||= [];
+  m.console ||= {};
+
+  const str = (v, max = 200) => String(v ?? "").trim().slice(0, max);
+
+  switch (body.action) {
+    case "addCharge": {
+      const amount = parseFloat(body.amount);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date || "") || !isFinite(amount)) return json({ error: "Need a date and an amount" }, 400);
+      m.charges.push({
+        id: randomUUID(), date: body.date, vendor: str(body.vendor, 60) || "Other",
+        account: str(body.account, 80), amount, currency: str(body.currency, 3).toUpperCase() || "CAD",
+        note: str(body.note, 300),
+      });
+      break;
+    }
+    case "addCharges": {
+      // Bulk add (from invoice PDFs). Skips any invoice number already recorded.
+      const have = new Set(m.charges.map((c) => c.ref).filter(Boolean));
+      let added = 0, skipped = 0;
+      for (const c of (body.charges || []).slice(0, 200)) {
+        const amount = parseFloat(c.amount);
+        const ref = str(c.ref, 80);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(c.date || "") || !isFinite(amount)) { skipped++; continue; }
+        if (ref && have.has(ref)) { skipped++; continue; }
+        m.charges.push({
+          id: randomUUID(), date: c.date, vendor: str(c.vendor, 60) || "Other", account: str(c.account, 80),
+          amount, currency: str(c.currency, 3).toUpperCase() || "USD", note: str(c.note, 300), ref,
+        });
+        if (ref) have.add(ref);
+        added++;
+      }
+      m.lastBulk = { added, skipped };
+      break;
+    }
+    case "deleteCharge":
+      m.charges = m.charges.filter((c) => c.id !== body.id);
+      break;
+    case "saveTeam": {
+      const name = str(body.name, 80);
+      if (!name) return json({ error: "Team name required" }, 400);
+      const t = m.teams[name] || { roster: [], usageByMonth: {} };
+      if (Array.isArray(body.roster)) t.roster = body.roster.map((e) => str(e, 120).toLowerCase()).filter(Boolean).slice(0, 500);
+      if (body.usage !== undefined) {
+        // One usage upload per month, so the month menu can show any month.
+        const month = /^\d{4}-\d{2}$/.test(body.month || "") ? body.month : new Date().toISOString().slice(0, 7);
+        t.usageByMonth ||= {};
+        if (t.usage && !Object.keys(t.usageByMonth).length) {
+          const legacy = (t.usage.period || "").match(/(\d{4}-\d{2})-\d{2}/)?.[1] || (t.usage.uploaded_at || "").slice(0, 7);
+          if (legacy) t.usageByMonth[legacy] = t.usage;
+        }
+        delete t.usage;
+        if (body.usage === null) delete t.usageByMonth[month];
+        else t.usageByMonth[month] = {
+          uploaded_at: new Date().toISOString(),
+          period: str(body.usage.period, 60),
+          rows: (body.usage.rows || []).slice(0, 2000).map((r) => ({
+            email: str(r.email, 120).toLowerCase(), spend: Number(r.spend) || 0, tokens: Number(r.tokens) || 0,
+            requests: Number(r.requests) || 0, former: !!r.former,
+            products: (Array.isArray(r.products) ? r.products : []).slice(0, 10).map((x) => str(x, 40)),
+          })),
+        };
+      }
+      m.teams[name] = t;
+      break;
+    }
+    case "saveConsole": {
+      // Console "Cost" CSV export, pre-aggregated in the browser per day/workspace/key/model.
+      const account = str(body.account, 80);
+      const from = str(body.from, 10), to = str(body.to, 10);
+      if (!account || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return json({ error: "Need an account name and a date range" }, 400);
+      const prev = m.console[account] || { rows: [] };
+      const fresh = (body.rows || []).slice(0, 20000).map((r) => ({
+        day: str(r.day, 10), ws: str(r.ws, 80), key: str(r.key, 120), keyId: str(r.keyId, 80),
+        status: str(r.status, 20), model: str(r.model, 60), usd: Number(r.usd) || 0, cw: Number(r.cw) || 0,
+      })).filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.day));
+      // Replace the days this file covers, keep everything else.
+      const rows = [...prev.rows.filter((r) => r.day < from || r.day > to), ...fresh];
+      const uploads = [...(prev.uploads || []), { from, to, file: str(body.file, 120), at: new Date().toISOString() }].slice(-30);
+      m.console[account] = { rows, uploads };
+      break;
+    }
+    case "deleteConsole":
+      delete m.console[str(body.account, 80)];
+      break;
+    case "deleteTeam":
+      delete m.teams[str(body.name, 80)];
+      break;
+    default:
+      return json({ error: "Unknown action" }, 400);
+  }
+
+  await s.setJSON("manual", m);
+  return json(m);
+};
+
+export const config = { path: "/api/manual" };
