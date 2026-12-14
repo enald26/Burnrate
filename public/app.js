@@ -177,6 +177,10 @@
     } else {
       kpis.push({ label: "Daily average", value: usd(mtd / Math.max(days.length, 1)), sub: `${days.length} days` });
     }
+    const fixedRows = Object.entries(DATA.manual.teams || {}).map(([n, t]) => teamFixed(n, t)).filter(Boolean);
+    const fixedCAD = fixedRows.filter((f) => f.currency !== "USD").reduce((a, f) => a + f.amount, 0);
+    const fixedUSD = fixedRows.filter((f) => f.currency === "USD").reduce((a, f) => a + f.amount, 0);
+    kpis.push({ label: "Team plans (fixed, monthly)", value: [fixedCAD ? money(fixedCAD, "CAD") : "", fixedUSD ? money(fixedUSD, "USD") : ""].filter(Boolean).join(" + ") || "—", sub: `${fixedRows.length} plan${fixedRows.length === 1 ? "" : "s"} · same every month` });
     kpis.push({ label: "Other vendors this month", value: [otherCAD ? money(otherCAD, "CAD") : "", otherUSD ? money(otherUSD, "USD") : ""].filter(Boolean).join(" + ") || "—", sub: `${otherThisMonth.length} charge${otherThisMonth.length === 1 ? "" : "s"} entered` });
     $("#kpis").innerHTML = kpis.map((k) => `<div class="kpi"><div class="label">${esc(k.label)}</div><div class="value">${esc(k.value)}</div><div class="sub">${esc(k.sub || "")}</div></div>`).join("");
 
@@ -339,6 +343,14 @@
   }
 
   // ---------- teams ----------
+  // Starting values from the November card statement; edit on each card.
+  const FIXED_DEFAULTS = {
+    "Robuso Ventures": { amount: 232.35, currency: "CAD", note: "Team plan, billed ~21st (6 seats in Nov, now 5)" },
+    "Big Wave Media & Verified Digital": { amount: 817.36, currency: "CAD", note: "Big Wave CA$623.73 (~24th) + Verified Digital CA$193.63 (~10th, A Backun's card)" },
+    "Overmind v3": { amount: 79.10, currency: "CAD", note: "Team plan, 2 seats, billed ~4th" },
+  };
+  const teamFixed = (name, t) => (t.fixed !== undefined ? t.fixed : FIXED_DEFAULTS[name] || null);
+
   function teamUsage(t, month) {
     if (t.usageByMonth?.[month]) return t.usageByMonth[month];
     if (t.usage) {
@@ -358,6 +370,7 @@
     box.innerHTML = "";
     for (const [name, t0] of Object.entries(teams)) {
       const t = { ...t0, usage: teamUsage(t0, month) };
+      const fx = teamFixed(name, t0);
       const usage = new Map((t.usage?.rows || []).map((r) => [r.email, r]));
       const emails = [...new Set([...t.roster, ...usage.keys()])];
       const rows = emails.map((e) => ({ email: e, inRoster: t.roster.includes(e), ...(usage.get(e) || { spend: 0, tokens: 0, requests: 0, products: [] }) }))
@@ -371,6 +384,11 @@
             <input type="file" accept=".csv,text/csv" hidden><button type="button" class="ghost upload">Upload usage CSV</button><button type="button" class="ghost paste">Paste members</button>${t.usage ? '<button type="button" class="link clear">Clear this month</button>' : ""}
             <button type="button" class="link del">Remove team</button>
           </div>
+        </div>
+        <div class="fixed-line">
+          <span class="tag ok">Fixed</span>
+          ${fx ? `<b>${money(fx.amount, fx.currency)}/month</b> <span class="muted small">${esc(fx.note || "")}</span>` : '<span class="muted small">No monthly cost set</span>'}
+          <button type="button" class="link fixed-edit">Edit</button>
         </div>
         <div class="paste-box hidden">
           <div class="muted small">Copy the <b>Members</b> list from claude.ai → Analytics (click <b>See all</b> first) and paste it here. Each email with the number next to it (Chats, Requests…) is picked up. Saved for ${esc(monthName)}.</div>
@@ -431,6 +449,14 @@
       const file = el.querySelector("input[type=file]");
       el.querySelector(".upload").addEventListener("click", () => file.click());
       file.addEventListener("change", () => file.files[0] && uploadCsv(name, file.files[0]));
+      el.querySelector(".fixed-edit").addEventListener("click", () => {
+        const amt = prompt(`${name}: fixed monthly cost (number only, blank to remove)`, fx ? fx.amount : "");
+        if (amt === null) return;
+        if (amt.trim() === "") return saveManual({ action: "saveTeam", name, fixed: null });
+        const cur = (prompt("Currency (CAD or USD)", fx?.currency || "CAD") || "CAD").trim().toUpperCase();
+        const note = prompt("Note (seats, billing day, card…)", fx?.note || "") ?? "";
+        saveManual({ action: "saveTeam", name, fixed: { amount: amt, currency: cur === "USD" ? "USD" : "CAD", note } });
+      });
       const pbox = el.querySelector(".paste-box");
       el.querySelector(".paste").addEventListener("click", () => { pbox.classList.toggle("hidden"); pbox.querySelector("textarea").focus(); });
       el.querySelector(".paste-cancel").addEventListener("click", () => pbox.classList.add("hidden"));

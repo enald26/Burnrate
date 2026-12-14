@@ -75,6 +75,11 @@ export default async (req) => {
       if (!name) return json({ error: "Team name required" }, 400);
       const t = m.teams[name] || { roster: [], usageByMonth: {} };
       if (Array.isArray(body.roster)) t.roster = body.roster.map((e) => str(e, 120).toLowerCase()).filter(Boolean).slice(0, 500);
+      if (body.fixed !== undefined) {
+        const f = body.fixed || {};
+        const amt = parseFloat(f.amount);
+        t.fixed = isFinite(amt) ? { amount: amt, currency: str(f.currency, 3).toUpperCase() || "CAD", note: str(f.note, 200) } : null;
+      }
       if (body.usage !== undefined) {
         // One usage upload per month, so the month menu can show any month.
         const month = /^\d{4}-\d{2}$/.test(body.month || "") ? body.month : new Date().toISOString().slice(0, 7);
