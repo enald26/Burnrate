@@ -1,0 +1,409 @@
+(() => {
+  "use strict";
+
+  const $ = (s) => document.querySelector(s);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const usd = (n) => "US$" + (n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const money = (n, cur) => (cur === "USD" ? "US$" : "CA$") + (n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const tok = (n) => (n >= 1e9 ? (n / 1e9).toFixed(2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(0) + "k" : String(n || 0));
+  const todayUTC = () => new Date().toISOString().slice(0, 10);
+  const addDays = (day, n) => { const d = new Date(day + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const daysInMonth = (ym) => { const [y, m] = ym.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+  const PALETTE = ["#2f5d8a", "#c26a2e", "#3f8f62", "#8a4f9e", "#b8963a", "#4f8fa8", "#a8454f", "#6b7a3a"];
+
+  const session = {
+    get() { try { return sessionStorage.getItem("dashPw") || ""; } catch { return ""; } },
+    set(v) { try { sessionStorage.setItem("dashPw", v); } catch {} },
+    clear() { try { sessionStorage.removeItem("dashPw"); } catch {} },
+  };
+  let password = session.get();
+  let DATA = null;
+  let chart = null;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: { "content-type": "application/json", "x-dashboard-password": password, ...(opts.headers || {}) },
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401) { const e = new Error("unauthorized"); e.auth = true; throw e; }
+    if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+    return body;
+  }
+
+  // ---------- login ----------
+  function showLogin(msg = "") {
+    $("#app").classList.add("hidden");
+    $("#login").classList.remove("hidden");
+    $("#loginErr").textContent = msg;
+    $("#pw").focus();
+  }
+  $("#loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    password = $("#pw").value;
+    await load(true);
+  });
+  $("#logoutBtn").addEventListener("click", () => { session.clear(); password = ""; $("#pw").value = ""; showLogin(); });
+
+  async function load(fromLogin = false) {
+    try {
+      DATA = await api("/api/data");
+      session.set(password);
+      $("#login").classList.add("hidden");
+      $("#app").classList.remove("hidden");
+      buildMonthPicker();
+      render();
+    } catch (e) {
+      if (e.auth) showLogin(fromLogin ? "Wrong password." : "");
+      else showLogin("Couldn't load data: " + e.message);
+    }
+  }
+
+  // ---------- sync ----------
+  $("#syncBtn").addEventListener("click", async () => {
+    const btn = $("#syncBtn");
+    btn.disabled = true; btn.textContent = "Syncing…";
+    try {
+      const r = await api("/api/sync?days=3", { method: "POST" });
+      DATA = await api("/api/data");
+      buildMonthPicker(); render();
+      if (r.errors?.length) alert("Synced with errors:\n" + r.errors.map((x) => `${x.org}: ${x.message}`).join("\n"));
+    } catch (e) {
+      alert("Sync failed: " + e.message);
+    } finally {
+      btn.disabled = false; btn.textContent = "Sync now";
+    }
+  });
+
+  // ---------- month picker ----------
+  function buildMonthPicker() {
+    const sel = $("#month");
+    const prev = sel.value;
+    const months = new Set([todayUTC().slice(0, 7)]);
+    for (const o of DATA.console.orgs) for (const c of o.cost) months.add(c.day.slice(0, 7));
+    for (const c of DATA.manual.charges || []) months.add(c.date.slice(0, 7));
+    const list = [...months].sort().reverse();
+    sel.innerHTML = list.map((m) => `<option value="${m}">${new Date(m + "-01T00:00:00Z").toLocaleString(undefined, { month: "long", year: "numeric", timeZone: "UTC" })}</option>`).join("");
+    sel.value = list.includes(prev) ? prev : list[0];
+  }
+  $("#month").addEventListener("change", render);
+
+  // ---------- render ----------
+  function render() {
+    const month = $("#month").value;
+    const C = DATA.console;
+    const cfg = C.config || {};
+    const cad = (n) => (cfg.usd_to_cad ? money(n * cfg.usd_to_cad * (1 + (cfg.tax_rate || 0)), "CAD") : null);
+
+    // header + errors
+    $("#syncInfo").textContent = C.synced_at
+      ? `Last synced ${new Date(C.synced_at).toLocaleString()} · ${C.orgs.length} Console org${C.orgs.length === 1 ? "" : "s"}`
+      : "Not synced yet. Run the sync (see README) or press Sync now.";
+    $("#banner").innerHTML = (C.errors || []).map((e) => `<div class="bar"><b>${esc(e.org)}:</b> ${esc(e.message)}</div>`).join("");
+
+    // daily totals per org for this month
+    const today = todayUTC();
+    const isCurrent = month === today.slice(0, 7);
+    const lastDay = isCurrent ? today : `${month}-${String(daysInMonth(month)).padStart(2, "0")}`;
+    const days = [];
+    for (let d = `${month}-01`; d <= lastDay; d = addDays(d, 1)) days.push(d);
+
+    const perOrgDay = C.orgs.map((o) => {
+      const m = new Map(days.map((d) => [d, 0]));
+      for (const c of o.cost) if (m.has(c.day)) m.set(c.day, m.get(c.day) + c.usd);
+      return { name: o.name, map: m };
+    });
+    const dayTotal = (d) => perOrgDay.reduce((s, o) => s + (o.map.get(d) || 0), 0);
+    const mtd = days.reduce((s, d) => s + dayTotal(d), 0);
+
+    // trailing totals from all data (cross month)
+    const allByDay = new Map();
+    for (const o of C.orgs) for (const c of o.cost) allByDay.set(c.day, (allByDay.get(c.day) || 0) + c.usd);
+    const yday = addDays(today, -1);
+    let avg7 = 0;
+    for (let i = 1; i <= 7; i++) avg7 += allByDay.get(addDays(today, -i)) || 0;
+    avg7 /= 7;
+
+    const prevMonth = addDays(`${month}-01`, -1).slice(0, 7);
+    let prevTotal = 0;
+    for (const [d, v] of allByDay) if (d.startsWith(prevMonth)) prevTotal += v;
+
+    const otherThisMonth = (DATA.manual.charges || []).filter((c) => c.date.startsWith(month));
+    const otherCAD = otherThisMonth.filter((c) => c.currency !== "USD").reduce((s, c) => s + c.amount, 0);
+    const otherUSD = otherThisMonth.filter((c) => c.currency === "USD").reduce((s, c) => s + c.amount, 0);
+
+    const kpis = [];
+    kpis.push({ label: isCurrent ? "Console spend, month to date" : "Console spend, month", value: usd(mtd), sub: cad(mtd) ? `≈ ${cad(mtd)} incl. tax` : `Last month ${usd(prevTotal)}` });
+    if (isCurrent) {
+      const remaining = daysInMonth(month) - days.length;
+      const proj = mtd + avg7 * remaining;
+      kpis.push({ label: "Today so far (UTC)", value: usd(allByDay.get(today) || 0), sub: "Updates every 6 hours" });
+      kpis.push({ label: "Yesterday", value: usd(allByDay.get(yday) || 0), sub: `7-day average ${usd(avg7)}` });
+      kpis.push({ label: "Projected month end", value: usd(proj), sub: cad(proj) ? `≈ ${cad(proj)} incl. tax` : `Last month ${usd(prevTotal)}` });
+    } else {
+      kpis.push({ label: "Daily average", value: usd(mtd / Math.max(days.length, 1)), sub: `${days.length} days` });
+    }
+    kpis.push({ label: "Other vendors this month", value: [otherCAD ? money(otherCAD, "CAD") : "", otherUSD ? money(otherUSD, "USD") : ""].filter(Boolean).join(" + ") || "—", sub: `${otherThisMonth.length} charge${otherThisMonth.length === 1 ? "" : "s"} entered` });
+    $("#kpis").innerHTML = kpis.map((k) => `<div class="kpi"><div class="label">${esc(k.label)}</div><div class="value">${esc(k.value)}</div><div class="sub">${esc(k.sub || "")}</div></div>`).join("");
+
+    renderChart(days, perOrgDay);
+    renderOrgTable(month);
+    renderModelTable(month);
+    const keyFlags = renderKeyTable(month);
+    renderAlerts(allByDay, keyFlags, month);
+    renderTeams();
+    renderCharges(month);
+  }
+
+  function renderChart(days, perOrgDay) {
+    const ink = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim();
+    const grid = getComputedStyle(document.documentElement).getPropertyValue("--line").trim();
+    const cfg = {
+      type: "bar",
+      data: {
+        labels: days.map((d) => d.slice(5)),
+        datasets: perOrgDay.map((o, i) => ({ label: o.name, data: days.map((d) => +(o.map.get(d) || 0).toFixed(2)), backgroundColor: PALETTE[i % PALETTE.length], borderRadius: 2 })),
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        scales: {
+          x: { stacked: true, ticks: { color: ink, maxRotation: 0, autoSkip: true }, grid: { display: false } },
+          y: { stacked: true, ticks: { color: ink, callback: (v) => "$" + v }, grid: { color: grid } },
+        },
+        plugins: {
+          legend: { labels: { color: ink, boxWidth: 12 } },
+          tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${usd(c.parsed.y)}`, footer: (items) => "Total: " + usd(items.reduce((s, i) => s + i.parsed.y, 0)) } },
+        },
+      },
+    };
+    if (typeof Chart === "undefined") return;
+    if (chart) chart.destroy();
+    chart = new Chart($("#dailyChart"), cfg);
+  }
+
+  function renderOrgTable(month) {
+    let html = `<thead><tr><th>Organization / workspace</th><th class="num">Spend</th><th class="num">Share</th></tr></thead><tbody>`;
+    const rows = [];
+    let total = 0;
+    for (const o of DATA.console.orgs) {
+      const ws = new Map();
+      for (const c of o.cost) if (c.day.startsWith(month)) ws.set(c.ws, (ws.get(c.ws) || 0) + c.usd);
+      const sum = [...ws.values()].reduce((a, b) => a + b, 0);
+      total += sum;
+      rows.push({ o, ws, sum });
+    }
+    rows.sort((a, b) => b.sum - a.sum);
+    for (const { o, ws, sum } of rows) {
+      html += `<tr><td><b>${esc(o.name)}</b></td><td class="num"><b>${usd(sum)}</b></td><td class="num">${total ? Math.round((sum / total) * 100) : 0}%</td></tr>`;
+      if (ws.size > 1 || (ws.size === 1 && [...ws.keys()][0] !== "")) {
+        for (const [id, v] of [...ws].sort((a, b) => b[1] - a[1])) {
+          html += `<tr class="sub"><td>&nbsp;&nbsp;${esc(o.workspaces[id] || (id ? id : "Default workspace"))}</td><td class="num">${usd(v)}</td><td></td></tr>`;
+        }
+      }
+    }
+    html += `<tr class="total"><td>Total</td><td class="num">${usd(total)}</td><td></td></tr></tbody>`;
+    $("#orgTable").innerHTML = html;
+  }
+
+  function renderModelTable(month) {
+    const m = new Map();
+    for (const o of DATA.console.orgs) for (const c of o.cost) if (c.day.startsWith(month)) {
+      const k = c.model || "Other (search, code execution, etc.)";
+      m.set(k, (m.get(k) || 0) + c.usd);
+    }
+    const rows = [...m].sort((a, b) => b[1] - a[1]);
+    $("#modelTable").innerHTML = `<thead><tr><th>Model</th><th class="num">Spend</th></tr></thead><tbody>` +
+      (rows.length ? rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${usd(v)}</td></tr>`).join("") : `<tr><td colspan="2" class="muted">No data for this month.</td></tr>`) + `</tbody>`;
+  }
+
+  function renderKeyTable(month) {
+    const today = todayUTC();
+    const flags = [];
+    const rows = [];
+    for (const o of DATA.console.orgs) {
+      const agg = new Map();
+      const last = new Map();
+      for (const r of o.keyDay) {
+        if (r.in + r.out + r.cr + r.cw > 0 || r.usd > 0) if (!last.has(r.key) || last.get(r.key) < r.day) last.set(r.key, r.day);
+        if (!r.day.startsWith(month)) continue;
+        const a = agg.get(r.key) || { usd: 0, tokens: 0 };
+        a.usd += r.usd; a.tokens += r.in + r.out + r.cr + r.cw;
+        agg.set(r.key, a);
+      }
+      const known = new Set(o.keys.map((k) => k.id));
+      for (const k of o.keys) {
+        const a = agg.get(k.id) || { usd: 0, tokens: 0 };
+        const lastDay = last.get(k.id) || null;
+        const idle = k.status === "active" && (!lastDay || lastDay < addDays(today, -14));
+        if (idle) flags.push(`${o.name}: key “${k.name}” is active but has no usage ${lastDay ? "since " + lastDay : "in the synced history"}. Consider disabling it.`);
+        rows.push({ org: o.name, name: k.name, hint: k.hint, ws: o.workspaces[k.ws] || (k.ws ? k.ws : "Default"), who: k.created_by, status: k.status, idle, lastDay, ...a });
+      }
+      for (const [id, a] of agg) if (!known.has(id)) {
+        rows.push({ org: o.name, name: id ? `Deleted key (${id.slice(-6)})` : "No key (Console workbench / other)", hint: "", ws: "", who: "", status: id ? "deleted" : "", idle: false, lastDay: last.get(id) || null, ...a });
+      }
+    }
+    rows.sort((a, b) => b.usd - a.usd || b.tokens - a.tokens);
+    $("#keyTable").innerHTML = `<thead><tr><th>Org</th><th>Key</th><th>Workspace</th><th>Created by</th><th class="num">Est. spend</th><th class="num">Tokens</th><th>Last used</th><th>Status</th></tr></thead><tbody>` +
+      (rows.length ? rows.map((r) => `<tr>
+        <td>${esc(r.org)}</td>
+        <td>${esc(r.name)}${r.hint ? ` <span class="muted small">${esc(r.hint)}</span>` : ""}</td>
+        <td>${esc(r.ws)}</td><td>${esc(r.who)}</td>
+        <td class="num">${usd(r.usd)}</td><td class="num">${tok(r.tokens)}</td>
+        <td>${esc(r.lastDay || "—")}</td>
+        <td>${r.idle ? '<span class="tag warn">idle</span>' : r.status === "active" ? '<span class="tag ok">active</span>' : esc(r.status)}</td>
+      </tr>`).join("") : `<tr><td colspan="8" class="muted">No keys yet. Sync first.</td></tr>`) + `</tbody>`;
+    return flags;
+  }
+
+  function renderAlerts(allByDay, keyFlags, month) {
+    const items = [];
+    // spend spikes: a day over 2x its trailing 7-day average (and over $20)
+    for (const o of DATA.console.orgs) {
+      const byDay = new Map();
+      for (const c of o.cost) byDay.set(c.day, (byDay.get(c.day) || 0) + c.usd);
+      for (const [d, v] of byDay) {
+        if (!d.startsWith(month)) continue;
+        let base = 0;
+        for (let i = 1; i <= 7; i++) base += byDay.get(addDays(d, -i)) || 0;
+        base /= 7;
+        if (v > 20 && base > 0 && v > 2 * base) items.push(`${o.name}: ${usd(v)} on ${d}, more than double its 7-day average (${usd(base)}).`);
+      }
+    }
+    // duplicate charges
+    const seen = new Map();
+    for (const c of DATA.manual.charges || []) {
+      if (!c.date.startsWith(month)) continue;
+      const k = `${c.date}|${c.vendor.toLowerCase()}|${c.amount}|${c.currency}`;
+      const e = seen.get(k) || { n: 0, c };
+      e.n++;
+      seen.set(k, e);
+    }
+    for (const { n, c } of seen.values()) if (n > 1) items.push(`Possible duplicate: ${n} × ${money(c.amount, c.currency)} from ${c.vendor} on ${c.date}.`);
+    // team seats without usage
+    for (const [name, t] of Object.entries(DATA.manual.teams || {})) {
+      if (!t.usage) continue;
+      const used = new Set(t.usage.rows.filter((r) => r.spend > 0 || r.tokens > 0).map((r) => r.email));
+      const unused = t.roster.filter((e) => !used.has(e));
+      if (unused.length) items.push(`${name}: ${unused.length} seat${unused.length === 1 ? "" : "s"} with no usage in the last upload (${unused.join(", ")}).`);
+    }
+    items.push(...keyFlags);
+    $("#alerts").innerHTML = items.length ? items.map((i) => `<li>${esc(i)}</li>`).join("") : `<li class="muted">Nothing flagged.</li>`;
+  }
+
+  // ---------- teams ----------
+  function renderTeams() {
+    const teams = DATA.manual.teams || {};
+    const box = $("#teams");
+    box.innerHTML = "";
+    for (const [name, t] of Object.entries(teams)) {
+      const usage = new Map((t.usage?.rows || []).map((r) => [r.email, r]));
+      const emails = [...new Set([...t.roster, ...usage.keys()])];
+      const rows = emails.map((e) => ({ email: e, inRoster: t.roster.includes(e), ...(usage.get(e) || { spend: 0, tokens: 0 }) }))
+        .sort((a, b) => b.spend - a.spend || b.tokens - a.tokens);
+      const el = document.createElement("div");
+      el.className = "team";
+      el.innerHTML = `
+        <div class="team-head">
+          <h2>${esc(name)} <span class="muted small">· ${t.roster.length} seat${t.roster.length === 1 ? "" : "s"}${t.usage ? ` · usage uploaded ${new Date(t.usage.uploaded_at).toLocaleDateString()}` : " · no usage uploaded yet"}</span></h2>
+          <div class="inline-form" style="margin:0">
+            <input type="file" accept=".csv,text/csv" hidden><button type="button" class="ghost upload">Upload usage CSV</button>
+            <button type="button" class="link del">Remove team</button>
+          </div>
+        </div>
+        <div class="team-grid">
+          <div>
+            <div class="muted small">Seats (one email per line)</div>
+            <textarea class="roster">${esc(t.roster.join("\n"))}</textarea>
+            <button type="button" class="ghost save" style="margin-top:6px">Save seats</button>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Member</th><th class="num">Spend</th><th class="num">Tokens</th><th></th></tr></thead>
+            <tbody>${rows.length ? rows.map((r) => `<tr><td>${esc(r.email)}</td><td class="num">${r.spend ? usd(r.spend) : "—"}</td><td class="num">${r.tokens ? tok(r.tokens) : "—"}</td><td>${
+              !t.usage ? "" : !r.inRoster ? '<span class="tag warn">not on seat list</span>' : r.spend > 0 || r.tokens > 0 ? '<span class="tag ok">active</span>' : '<span class="tag warn">no usage</span>'
+            }</td></tr>`).join("") : `<tr><td colspan="4" class="muted">Add seats on the left.</td></tr>`}</tbody>
+          </table></div>
+        </div>`;
+      const file = el.querySelector("input[type=file]");
+      el.querySelector(".upload").addEventListener("click", () => file.click());
+      file.addEventListener("change", () => file.files[0] && uploadCsv(name, file.files[0]));
+      el.querySelector(".save").addEventListener("click", () => {
+        const roster = el.querySelector(".roster").value.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => s.includes("@"));
+        saveManual({ action: "saveTeam", name, roster });
+      });
+      el.querySelector(".del").addEventListener("click", () => { if (confirm(`Remove ${name}?`)) saveManual({ action: "deleteTeam", name }); });
+      box.appendChild(el);
+    }
+  }
+
+  $("#newTeamForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = e.target.name.value.trim();
+    if (name) { saveManual({ action: "saveTeam", name, roster: [] }); e.target.reset(); }
+  });
+
+  // Reads the Team plan spend export. Column names vary, so this looks for an
+  // email column and spend / token columns by name, and adds rows up per email.
+  function uploadCsv(team, file) {
+    if (typeof Papa === "undefined") return alert("CSV reader didn't load. Check your connection and reload.");
+    Papa.parse(file, {
+      header: true, skipEmptyLines: true,
+      complete: (res) => {
+        const cols = res.meta.fields || [];
+        const find = (re, not) => cols.find((c) => re.test(c) && !(not && not.test(c)));
+        const emailCol = find(/e-?mail/i) || find(/user|member/i);
+        const spendCol = find(/spend|cost|usd|amount|price/i, /list/i) || find(/spend|cost|usd|amount|price/i);
+        const tokenCols = cols.filter((c) => /token/i.test(c));
+        if (!emailCol) return alert("Couldn't find an email column. Columns found: " + cols.join(", "));
+        const agg = new Map();
+        for (const row of res.data) {
+          const email = String(row[emailCol] || "").trim().toLowerCase();
+          if (!email) continue;
+          const a = agg.get(email) || { email, spend: 0, tokens: 0 };
+          if (spendCol) a.spend += parseFloat(String(row[spendCol]).replace(/[^0-9.\-]/g, "")) || 0;
+          for (const c of tokenCols) a.tokens += parseFloat(String(row[c]).replace(/[^0-9.\-]/g, "")) || 0;
+          agg.set(email, a);
+        }
+        saveManual({ action: "saveTeam", name: team, usage: { period: file.name, rows: [...agg.values()] } });
+      },
+      error: (err) => alert("Couldn't read CSV: " + err.message),
+    });
+  }
+
+  // ---------- other charges ----------
+  function renderCharges(month) {
+    const list = (DATA.manual.charges || []).filter((c) => c.date.startsWith(month)).sort((a, b) => a.date.localeCompare(b.date));
+    const counts = new Map();
+    for (const c of list) { const k = `${c.date}|${c.vendor.toLowerCase()}|${c.amount}|${c.currency}`; counts.set(k, (counts.get(k) || 0) + 1); }
+    const totals = new Map();
+    for (const c of list) { const k = `${c.vendor} (${c.currency})`; totals.set(k, (totals.get(k) || 0) + c.amount); }
+    $("#chargeTable").innerHTML = `<thead><tr><th>Date</th><th>Vendor</th><th>Account</th><th class="num">Amount</th><th>Note</th><th></th></tr></thead><tbody>` +
+      (list.length ? list.map((c) => {
+        const dup = counts.get(`${c.date}|${c.vendor.toLowerCase()}|${c.amount}|${c.currency}`) > 1;
+        return `<tr><td>${esc(c.date)}</td><td>${esc(c.vendor)}</td><td>${esc(c.account)}</td><td class="num">${money(c.amount, c.currency)}</td><td>${esc(c.note)} ${dup ? '<span class="tag warn">duplicate?</span>' : ""}</td><td><button class="link" data-del="${esc(c.id)}">Delete</button></td></tr>`;
+      }).join("") : `<tr><td colspan="6" class="muted">No charges entered for this month.</td></tr>`) +
+      [...totals].map(([k, v]) => `<tr class="total"><td colspan="3">${esc(k)} total</td><td class="num">${money(v, k.includes("USD") ? "USD" : "CAD")}</td><td colspan="2"></td></tr>`).join("") + `</tbody>`;
+    $("#chargeTable").querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => { if (confirm("Delete this charge?")) saveManual({ action: "deleteCharge", id: b.dataset.del }); }));
+  }
+
+  $("#chargeForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target;
+    saveManual({ action: "addCharge", date: f.date.value, vendor: f.vendor.value, account: f.account.value, amount: f.amount.value, currency: f.currency.value, note: f.note.value })
+      .then((ok) => { if (ok) { f.amount.value = ""; f.note.value = ""; } });
+  });
+
+  async function saveManual(payload) {
+    try {
+      DATA.manual = await api("/api/manual", { method: "POST", body: JSON.stringify(payload) });
+      buildMonthPicker(); render();
+      return true;
+    } catch (e) {
+      if (e.auth) showLogin("Session expired. Enter the password again.");
+      else alert("Save failed: " + e.message);
+      return false;
+    }
+  }
+
+  // ---------- start ----------
+  if (password) load(); else showLogin();
+})();
