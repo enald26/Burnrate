@@ -89,6 +89,7 @@ export default async (req) => {
           uploaded_at: new Date().toISOString(),
           period: str(body.usage.period, 60),
           hasActivity: body.usage.hasActivity !== false,
+          metric: str(body.usage.metric, 30),
           rows: (body.usage.rows || []).slice(0, 2000).map((r) => ({
             email: str(r.email, 120).toLowerCase(), spend: Number(r.spend) || 0, tokens: Number(r.tokens) || 0,
             requests: Number(r.requests) || 0, former: !!r.former,

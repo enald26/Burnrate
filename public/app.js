@@ -322,7 +322,7 @@
       const u = teamUsage(t0, month);
       if (!u || u.hasActivity === false) continue;
       const t = { ...t0, usage: u };
-      const used = new Set(t.usage.rows.filter((r) => r.spend > 0 || r.tokens > 0).map((r) => r.email));
+      const used = new Set(t.usage.rows.filter((r) => r.spend > 0 || r.tokens > 0 || r.requests > 0).map((r) => r.email));
       const unused = t.roster.filter((e) => !used.has(e));
       if (unused.length) items.push(`${name}: ${unused.length} seat${unused.length === 1 ? "" : "s"} with no usage in the last upload (${unused.join(", ")}).`);
     }
@@ -368,8 +368,17 @@
         <div class="team-head">
           <h2>${esc(name)} <span class="muted small">· ${t.roster.length} seat${t.roster.length === 1 ? "" : "s"}${t.usage ? ` · usage ${esc(t.usage.period || monthName)} (uploaded ${new Date(t.usage.uploaded_at).toLocaleDateString()})` : ` · no usage uploaded for ${esc(monthName)}`}</span></h2>
           <div class="inline-form" style="margin:0">
-            <input type="file" accept=".csv,text/csv" hidden><button type="button" class="ghost upload">Upload usage CSV</button>${t.usage ? '<button type="button" class="link clear">Clear this month</button>' : ""}
+            <input type="file" accept=".csv,text/csv" hidden><button type="button" class="ghost upload">Upload usage CSV</button><button type="button" class="ghost paste">Paste members</button>${t.usage ? '<button type="button" class="link clear">Clear this month</button>' : ""}
             <button type="button" class="link del">Remove team</button>
+          </div>
+        </div>
+        <div class="paste-box hidden">
+          <div class="muted small">Copy the <b>Members</b> list from claude.ai → Analytics (click <b>See all</b> first) and paste it here. Each email with the number next to it (Chats, Requests…) is picked up. Saved for ${esc(monthName)}.</div>
+          <textarea class="paste-text" placeholder="judy@robusoventures.com    54&#10;enald@robusoventures.com    15"></textarea>
+          <div class="inline-form" style="margin:6px 0 0">
+            <input class="paste-label" value="Chats" maxlength="30" title="What the number means" style="width:140px">
+            <button type="button" class="paste-save">Save for ${esc(monthName)}</button>
+            <button type="button" class="link paste-cancel">Cancel</button>
           </div>
         </div>
         <div class="team-grid">
@@ -381,11 +390,11 @@
           <div>
           ${t.usage ? '<div class="team-chart"><canvas></canvas></div>' : ""}
           <div class="table-wrap"><table>
-            <thead><tr><th>Member</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Extra spend</th><th>Products</th><th></th></tr></thead>
+            <thead><tr><th>Member</th><th class="num">${esc(t.usage?.metric || "Requests")}</th><th class="num">Tokens</th><th class="num">Extra spend</th><th>Products</th><th></th></tr></thead>
             <tbody>${rows.length ? rows.map((r) => `<tr><td>${esc(r.email)}</td><td class="num">${r.requests ? r.requests.toLocaleString() : "—"}</td><td class="num">${r.tokens ? tok(r.tokens) : "—"}</td><td class="num">${r.spend ? usd(r.spend) : "—"}</td><td class="small muted wrap">${esc((r.products || []).join(", "))}</td><td>${
               !t.usage ? "" : !r.inRoster ? '<span class="tag warn">not on seat list</span>'
                 : t.usage.hasActivity === false ? (r.spend > 0 ? '<span class="tag ok">extra spend</span>' : '<span class="muted small">no extra spend</span>')
-                : (r.requests || 0) > 0 && r.requests < 5 ? '<span class="tag warn">barely used</span>' : r.spend > 0 || r.tokens > 0 ? '<span class="tag ok">active</span>' : '<span class="tag warn">no usage</span>'
+                : (r.requests || 0) > 0 && r.requests < 5 ? '<span class="tag warn">barely used</span>' : r.spend > 0 || r.tokens > 0 || r.requests > 0 ? '<span class="tag ok">active</span>' : '<span class="tag warn">no usage</span>'
             }</td></tr>`).join("") : `<tr><td colspan="6" class="muted">Add seats on the left.</td></tr>`}</tbody>
           </table></div>
           </div>
@@ -403,7 +412,7 @@
           data: {
             labels: data.map((r) => r.email.split("@")[0]),
             datasets: [{
-              label: byReq ? "Requests" : "Extra spend (USD)",
+              label: byReq ? (t.usage.metric || "Requests") : "Extra spend (USD)",
               data: data.map((r) => (byReq ? r.requests || 0 : +(r.spend || 0).toFixed(2))),
               backgroundColor: data.map((r) => ((byReq ? r.requests : r.spend) ? PALETTE[0] : "#c9c6bd")),
               borderRadius: 3, minBarLength: 2,
@@ -412,16 +421,38 @@
           options: {
             indexAxis: "y", responsive: true, maintainAspectRatio: false, animation: false,
             scales: {
-              x: { type: byReq ? "logarithmic" : "linear", min: byReq ? 0.8 : 0, ticks: { color: muted, maxRotation: 0, callback: (v) => byReq ? ([1, 10, 100, 1000, 10000, 100000].includes(v) ? (v >= 1000 ? v / 1000 + "k" : v) : "") : "$" + v }, grid: { color: line }, title: { display: true, text: byReq ? "Requests (log scale)" : "Extra spend, USD", color: muted } },
+              x: { type: byReq ? "logarithmic" : "linear", min: byReq ? 0.8 : 0, ticks: { color: muted, maxRotation: 0, callback: (v) => byReq ? ([1, 10, 100, 1000, 10000, 100000].includes(v) ? (v >= 1000 ? v / 1000 + "k" : v) : "") : "$" + v }, grid: { color: line }, title: { display: true, text: byReq ? `${t.usage.metric || "Requests"} (log scale)` : "Extra spend, USD", color: muted } },
               y: { ticks: { color: muted, autoSkip: false }, grid: { display: false } },
             },
-            plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => byReq ? `${c.parsed.x.toLocaleString()} requests` : usd(c.parsed.x) } } },
+            plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => byReq ? `${c.parsed.x.toLocaleString()} ${(t.usage.metric || "requests").toLowerCase()}` : usd(c.parsed.x) } } },
           },
         }));
       }
       const file = el.querySelector("input[type=file]");
       el.querySelector(".upload").addEventListener("click", () => file.click());
       file.addEventListener("change", () => file.files[0] && uploadCsv(name, file.files[0]));
+      const pbox = el.querySelector(".paste-box");
+      el.querySelector(".paste").addEventListener("click", () => { pbox.classList.toggle("hidden"); pbox.querySelector("textarea").focus(); });
+      el.querySelector(".paste-cancel").addEventListener("click", () => pbox.classList.add("hidden"));
+      el.querySelector(".paste-save").addEventListener("click", () => {
+        const text = pbox.querySelector(".paste-text").value;
+        const label = pbox.querySelector(".paste-label").value.trim() || "Count";
+        // Find each email, then the first number after it (same line or the next lines).
+        const re = /([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/gi;
+        const found = [...text.matchAll(re)];
+        const rows = new Map();
+        found.forEach((m, i) => {
+          const end = i + 1 < found.length ? found[i + 1].index : text.length;
+          const after = text.slice(m.index + m[0].length, end);
+          const n = (after.match(/-?[\d,]+(?:\.\d+)?/) || [])[0];
+          const email = m[1].toLowerCase();
+          const r = rows.get(email) || { email, spend: 0, tokens: 0, requests: 0, products: [] };
+          r.requests += n ? parseFloat(n.replace(/,/g, "")) || 0 : 0;
+          rows.set(email, r);
+        });
+        if (!rows.size) return alert("No email addresses found in the pasted text.");
+        saveManual({ action: "saveTeam", name, month, usage: { period: `Pasted ${new Date().toLocaleDateString()} (${label}, last 30 days)`, hasActivity: true, metric: label, rows: [...rows.values()] } });
+      });
       el.querySelector(".clear")?.addEventListener("click", () => { if (confirm(`Clear ${name}'s usage for ${monthName}?`)) saveManual({ action: "saveTeam", name, month, usage: null }); });
       el.querySelector(".save").addEventListener("click", () => {
         const roster = el.querySelector(".roster").value.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => s.includes("@"));
