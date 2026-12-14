@@ -20,6 +20,8 @@
   let DATA = null;
   let chart = null;
   let teamCharts = [];
+  const openCards = new Set();     // team cards expanded in "Add data"
+  const openRows = new Set();      // team rows expanded in "Overview"
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -54,8 +56,9 @@
       $("#app").classList.remove("hidden");
       buildMonthPicker();
       render();
-      let tab = "spend";
-      try { tab = sessionStorage.getItem("dashTab") || "spend"; } catch {}
+      let tab = "overview";
+      try { tab = sessionStorage.getItem("dashTab") || "overview"; } catch {}
+      if (!["overview", "data", "accounts"].includes(tab)) tab = "overview";
       showTab(tab);
     } catch (e) {
       if (e.auth) showLogin(fromLogin ? "Wrong password." : "");
@@ -162,30 +165,56 @@
     for (const [d, v] of allByDay) if (d.startsWith(prevMonth)) { prevTotal += v; prevHas = true; }
     const lastMonthTxt = prevHas ? `Last month ${usd(prevTotal)}` : "No data for last month";
 
-    const otherThisMonth = (DATA.manual.charges || []).filter((c) => c.date.startsWith(month));
-    const otherCAD = otherThisMonth.filter((c) => c.currency !== "USD").reduce((s, c) => s + c.amount, 0);
-    const otherUSD = otherThisMonth.filter((c) => c.currency === "USD").reduce((s, c) => s + c.amount, 0);
+    // ---- everything in CAD (estimates for USD amounts) ----
+    const rate = cfg.usd_to_cad || 1.38;          // USD → CAD
+    const hst = cfg.tax_rate != null && cfg.tax_rate !== 0 ? cfg.tax_rate : 0.13; // HST on Anthropic Console top-ups
+    const toCAD = (amt, cur) => (cur === "USD" ? amt * rate : amt);
+    const consoleCAD = (u) => u * rate * (1 + hst);
+    const monthName = $("#month").selectedOptions[0]?.textContent || month;
+
+    const charges = (DATA.manual.charges || []).filter((c) => c.date.startsWith(month));
+    const isVectorize = (c) => /vectorize|hindsight/i.test(c.vendor + " " + c.account);
+    const teamCh = charges.filter((c) => chargeTeam(c));
+    const vecCh = charges.filter((c) => !chargeTeam(c) && isVectorize(c));
+    const othCh = charges.filter((c) => !chargeTeam(c) && !isVectorize(c));
+    const sumCAD = (list) => list.reduce((a, c) => a + toCAD(c.amount, c.currency), 0);
+
+    // Team plans: what was billed; in the current month, teams not billed yet count at their fixed price.
+    let teamBilled = 0, teamExpected = 0, teamsPending = [];
+    for (const [n, t] of Object.entries(DATA.manual.teams || {})) {
+      const b = teamCh.filter((c) => chargeTeam(c) === n);
+      if (b.length) teamBilled += sumCAD(b);
+      else if (isCurrent) { const f = teamFixed(n, t); if (f) { teamExpected += toCAD(f.amount, f.currency); teamsPending.push(n); } }
+    }
+
+    const parts = [
+      { name: "Console (API & agents)", cad: consoleCAD(mtd), note: `${usd(mtd)} usage + HST` },
+      { name: "Claude Team plans", cad: teamBilled + teamExpected, note: teamExpected ? `${money(teamBilled, "CAD")} billed + ${money(teamExpected, "CAD")} not billed yet` : `${teamCh.length} invoice${teamCh.length === 1 ? "" : "s"}` },
+      { name: "Vectorize (Hindsight)", cad: sumCAD(vecCh), note: `${vecCh.length} charge${vecCh.length === 1 ? "" : "s"}` },
+      { name: "Other charges", cad: sumCAD(othCh), note: `${othCh.length} charge${othCh.length === 1 ? "" : "s"}` },
+    ];
+    const grand = parts.reduce((a, p) => a + p.cad, 0);
 
     const kpis = [];
-    kpis.push({ label: isCurrent ? "Console spend, month to date" : "Console spend, month", value: usd(mtd), sub: cad(mtd) ? `≈ ${cad(mtd)} incl. tax` : lastMonthTxt });
+    kpis.push({ label: `Total AI spend · ${monthName}`, value: "≈ " + money(grand, "CAD"), sub: isCurrent ? "Month to date, all sources" : "All sources", big: true });
     if (isCurrent) {
       const remaining = daysInMonth(month) - days.length;
       const proj = mtd + avg7 * remaining;
-      kpis.push({ label: "Today so far (UTC)", value: usd(allByDay.get(today) || 0), sub: "As of the last sync or upload" });
-      kpis.push({ label: "Yesterday", value: usd(allByDay.get(yday) || 0), sub: `7-day average ${usd(avg7)}` });
-      kpis.push({ label: "Projected month end", value: usd(proj), sub: cad(proj) ? `≈ ${cad(proj)} incl. tax` : lastMonthTxt });
+      kpis.push({ label: "Console (API & agents)", value: usd(mtd), sub: `Projected ${usd(proj)} by month end · yesterday ${usd(allByDay.get(yday) || 0)}` });
     } else {
-      kpis.push({ label: "Daily average", value: usd(mtd / Math.max(days.length, 1)), sub: `${days.length} days` });
+      kpis.push({ label: "Console (API & agents)", value: usd(mtd), sub: `${usd(mtd / Math.max(days.length, 1))} per day · ${lastMonthTxt}` });
     }
-    const fixedRows = Object.entries(DATA.manual.teams || {}).map(([n, t]) => teamFixed(n, t)).filter(Boolean);
-    const fixedCAD = fixedRows.filter((f) => f.currency !== "USD").reduce((a, f) => a + f.amount, 0);
-    const fixedUSD = fixedRows.filter((f) => f.currency === "USD").reduce((a, f) => a + f.amount, 0);
-    const billedTeams = (DATA.manual.charges || []).filter((c) => c.date.startsWith(month) && chargeTeam(c));
-    const billedCAD = billedTeams.filter((c) => c.currency !== "USD").reduce((a, c) => a + c.amount, 0);
-    kpis.push({ label: "Team plans (fixed, monthly)", value: [fixedCAD ? money(fixedCAD, "CAD") : "", fixedUSD ? money(fixedUSD, "USD") : ""].filter(Boolean).join(" + ") || "—",
-      sub: billedTeams.length ? `${money(billedCAD, "CAD")} billed so far this month` : `${fixedRows.length} plan${fixedRows.length === 1 ? "" : "s"} · no invoices this month yet` });
-    kpis.push({ label: "Other vendors this month", value: [otherCAD ? money(otherCAD, "CAD") : "", otherUSD ? money(otherUSD, "USD") : ""].filter(Boolean).join(" + ") || "—", sub: `${otherThisMonth.length} charge${otherThisMonth.length === 1 ? "" : "s"} entered` });
-    $("#kpis").innerHTML = kpis.map((k) => `<div class="kpi"><div class="label">${esc(k.label)}</div><div class="value">${esc(k.value)}</div><div class="sub">${esc(k.sub || "")}</div></div>`).join("");
+    kpis.push({ label: "Claude Team plans", value: money(teamBilled + teamExpected, "CAD"), sub: teamsPending.length ? `${teamsPending.length} not billed yet this month` : `${teamCh.length} invoice${teamCh.length === 1 ? "" : "s"}` });
+    kpis.push({ label: "Vectorize & other", value: money(sumCAD(vecCh) + sumCAD(othCh), "CAD"), sub: `${vecCh.length + othCh.length} charge${vecCh.length + othCh.length === 1 ? "" : "s"}` });
+    $("#kpis").innerHTML = kpis.map((k) => `<div class="kpi${k.big ? " big" : ""}"><div class="label">${esc(k.label)}</div><div class="value">${esc(k.value)}</div><div class="sub">${esc(k.sub || "")}</div></div>`).join("");
+
+    $("#breakdownNote").textContent = `CAD, ${monthName}`;
+    $("#breakdown").innerHTML = `<tbody>` + parts.map((p) => `<tr>
+        <td><b>${esc(p.name)}</b><div class="small muted">${esc(p.note)}</div></td>
+        <td class="num">${money(p.cad, "CAD")}</td>
+        <td class="bar-cell"><div class="bar" style="width:${grand ? Math.round((p.cad / grand) * 100) : 0}%"></div></td>
+        <td class="num muted">${grand ? Math.round((p.cad / grand) * 100) : 0}%</td></tr>`).join("") +
+      `<tr class="total"><td>Total</td><td class="num">${money(grand, "CAD")}</td><td></td><td></td></tr></tbody>`;
 
     renderChart(days, perOrgDay);
     renderOrgTable(month);
@@ -278,7 +307,7 @@
         const a = agg.get(k.id) || { usd: 0, tokens: 0 };
         const lastDay = last.get(k.id) || null;
         const idle = k.status === "active" && (!lastDay || lastDay < addDays(today, -14));
-        if (idle) flags.push(`${o.name}: key “${k.name}” is active but has no usage ${lastDay ? "since " + lastDay : "in the synced history"}. Consider disabling it.`);
+        if (idle) flags.push(`“${k.name}” (${o.name.replace(/ Console$/, "")})`);
         rows.push({ org: o.name, name: k.name, hint: k.hint, ws: o.workspaces[k.ws] || (k.ws ? k.ws : "Default"), who: k.created_by, status: k.status, idle, lastDay, ...a });
       }
       for (const [id, a] of agg) if (!known.has(id)) {
@@ -300,20 +329,7 @@
 
   function renderAlerts(allByDay, keyFlags, month) {
     const items = [];
-    // spend spikes: a day over 2x its trailing 7-day average (and over $20)
-    for (const o of consoleOrgs()) {
-      const byDay = new Map();
-      for (const c of o.cost) byDay.set(c.day, (byDay.get(c.day) || 0) + c.usd);
-      const first = [...byDay.keys()].sort()[0];
-      for (const [d, v] of byDay) {
-        if (!d.startsWith(month) || addDays(d, -7) < first) continue; // need a full week of history
-        let base = 0;
-        for (let i = 1; i <= 7; i++) base += byDay.get(addDays(d, -i)) || 0;
-        base /= 7;
-        if (v > 20 && base > 0 && v > 2 * base) items.push(`${o.name}: ${usd(v)} on ${d}, more than double its 7-day average (${usd(base)}).`);
-      }
-    }
-    // duplicate charges
+    // Duplicate charges (same vendor, amount and day, without distinct invoice numbers)
     const seen = new Map();
     for (const c of DATA.manual.charges || []) {
       if (!c.date.startsWith(month)) continue;
@@ -323,26 +339,46 @@
       if (c.ref) e.refs.add(c.ref);
       seen.set(k, e);
     }
-    for (const { n, c, refs } of seen.values()) if (n > 1 && refs.size < n) items.push(`Possible duplicate: ${n} × ${money(c.amount, c.currency)} from ${c.vendor} on ${c.date}.`);
-    // team seats without usage
-    for (const [name, t0] of Object.entries(DATA.manual.teams || {})) {
-      const u = teamUsage(t0, month);
-      if (!u || u.hasActivity === false) continue;
-      const t = { ...t0, usage: u };
-      const used = new Set(t.usage.rows.filter((r) => r.spend > 0 || r.tokens > 0 || r.requests > 0).map((r) => r.email));
-      const unused = t.roster.filter((e) => !used.has(e));
-      if (unused.length) items.push(`${name}: ${unused.length} seat${unused.length === 1 ? "" : "s"} with no usage in the last upload (${unused.join(", ")}).`);
-    }
-    // Cache writes dominating cost usually means the prompt cache expires between agent runs.
+    for (const { n, c, refs } of seen.values()) if (n > 1 && refs.size < n) items.push({ w: 3, t: `Possible duplicate charge: ${n} × ${money(c.amount, c.currency)} from ${c.vendor} on ${c.date}.` });
+
+    // Cache writes dominating Console cost → the agents' prompt cache expires between runs.
+    const cacheHeavy = [];
     for (const o of consoleOrgs()) {
       if (!o.cwByDay) continue;
       let cw = 0, tot = 0;
       for (const [d, v] of Object.entries(o.cwByDay)) if (d.startsWith(month)) cw += v;
       for (const c of o.cost) if (c.day.startsWith(month)) tot += c.usd;
-      if (tot > 20 && cw / tot > 0.5) items.push(`${o.name}: ${Math.round((cw / tot) * 100)}% of spend (${usd(cw)}) is prompt-cache writes. The agent's cache is probably expiring between runs; fixing that could cut this account's cost a lot.`);
+      if (tot > 20 && cw / tot > 0.5) cacheHeavy.push({ o: o.name.replace(/ Console$/, ""), pct: Math.round((cw / tot) * 100), cw });
     }
-    items.push(...keyFlags);
-    $("#alerts").innerHTML = items.length ? items.map((i) => `<li>${esc(i)}</li>`).join("") : `<li class="muted">Nothing flagged.</li>`;
+    if (cacheHeavy.length) items.push({ w: 2, t: `Prompt-cache writes are most of the Console cost (${cacheHeavy.map((x) => `${x.o} ${x.pct}%`).join(", ")}; ${usd(cacheHeavy.reduce((a, x) => a + x.cw, 0))}). The agents' cache expires between runs; fixing that could cut Console cost a lot.` });
+
+    // Biggest spike days (top 2), only with a full week of history.
+    const spikes = [];
+    for (const o of consoleOrgs()) {
+      const byDay = new Map();
+      for (const c of o.cost) byDay.set(c.day, (byDay.get(c.day) || 0) + c.usd);
+      const first = [...byDay.keys()].sort()[0];
+      for (const [d, v] of byDay) {
+        if (!d.startsWith(month) || addDays(d, -7) < first) continue;
+        let base = 0;
+        for (let i = 1; i <= 7; i++) base += byDay.get(addDays(d, -i)) || 0;
+        base /= 7;
+        if (v > 20 && base > 0 && v > 2 * base) spikes.push({ o: o.name.replace(/ Console$/, ""), d, v, r: v / base });
+      }
+    }
+    spikes.sort((a, b) => b.v - a.v);
+    if (spikes.length) items.push({ w: 1, t: `Spend spikes: ${spikes.slice(0, 3).map((x) => `${x.o} ${usd(x.v)} on ${x.d.slice(5)} (${x.r.toFixed(1)}× normal)`).join("; ")}${spikes.length > 3 ? ` and ${spikes.length - 3} more` : ""}.` });
+
+    // Team plans with no invoice for a finished month.
+    if (month < todayUTC().slice(0, 7)) {
+      const missing = Object.keys(DATA.manual.teams || {}).filter((n) => teamFixed(n, DATA.manual.teams[n]) && !teamCharges(n, month).length);
+      if (missing.length) items.push({ w: 1, t: `No invoice uploaded for: ${missing.join(", ")}.` });
+    }
+
+    if (keyFlags.length) items.push({ w: 0, t: `Unused API keys still active: ${keyFlags.join(", ")}. Consider disabling them.` });
+
+    items.sort((a, b) => b.w - a.w);
+    $("#alerts").innerHTML = items.length ? items.map((i) => `<li>${esc(i.t)}</li>`).join("") : `<li class="muted">Nothing needs attention.</li>`;
   }
 
   // ---------- teams ----------
@@ -395,9 +431,36 @@
       const fmt = (o) => Object.entries(o).filter(([, v]) => v).map(([cur, v]) => money(v, cur)).join(" + ") || "—";
       const fixedT = sum((r) => (r.f ? { [r.f.currency]: r.f.amount } : {}));
       const billedT = sum((r) => r.billedBy);
-      $("#teamTotals").innerHTML = `<thead><tr><th>Team plan</th><th class="num">Fixed / month</th><th class="num">Billed in ${esc(monthName)}</th><th>Invoices</th></tr></thead><tbody>` +
-        rowsT.map((r) => `<tr><td>${esc(r.n)}</td><td class="num">${r.f ? money(r.f.amount, r.f.currency) : '<span class="muted">not set</span>'}</td><td class="num">${fmt(r.billedBy)}</td><td class="small muted">${r.b.length ? r.b.map((c) => esc(c.date.slice(5)) + (c.ref ? " · " + esc(c.ref) : "")).join(", ") : "none yet"}</td></tr>`).join("") +
-        `<tr class="total"><td>Total</td><td class="num">${fmt(fixedT)}</td><td class="num">${fmt(billedT)}</td><td></td></tr></tbody>`;
+      const active = (n, t) => {
+        const u = teamUsage(t, month);
+        if (!u || u.hasActivity === false || !t.roster.length) return null;
+        const used = new Set(u.rows.filter((r) => r.requests > 0 || r.tokens > 0 || r.spend > 0).map((r) => r.email));
+        return { n: t.roster.filter((e) => used.has(e)).length, of: t.roster.length, u };
+      };
+      $("#teamTotals").innerHTML = `<thead><tr><th>Team plan</th><th class="num">Fixed / month</th><th class="num">Billed in ${esc(monthName)}</th><th class="num">Active seats</th><th></th></tr></thead><tbody>` +
+        rowsT.map((r) => {
+          const a = active(r.n, teams[r.n]);
+          const open = openRows.has(r.n);
+          const members = a ? [...a.u.rows].sort((x, y) => (y.requests || 0) - (x.requests || 0) || (y.spend || 0) - (x.spend || 0)) : [];
+          const max = Math.max(1, ...members.map((m) => m.requests || 0));
+          return `<tr class="clickable" data-row="${esc(r.n)}">
+              <td><span class="caret">${a ? (open ? "▾" : "▸") : ""}</span> ${esc(r.n)}</td>
+              <td class="num">${r.f ? money(r.f.amount, r.f.currency) : '<span class="muted">not set</span>'}</td>
+              <td class="num">${r.b.length ? fmt(r.billedBy) : '<span class="muted">not yet</span>'}</td>
+              <td class="num">${a ? `${a.n} / ${a.of}` : '<span class="muted">—</span>'}</td>
+              <td class="small muted">${a ? esc(a.u.metric || "requests") : ""}</td></tr>` +
+            (a && open ? `<tr class="detail"><td colspan="5"><table class="members">${members.map((m) => `<tr>
+                <td>${esc(m.email)}</td>
+                <td class="bar-cell"><div class="bar" style="width:${Math.round(((m.requests || 0) / max) * 100)}%"></div></td>
+                <td class="num">${m.requests ? m.requests.toLocaleString() : "—"}</td></tr>`).join("")}
+              ${teams[r.n].roster.filter((e) => !members.some((m) => m.email === e)).map((e) => `<tr><td>${esc(e)}</td><td></td><td class="num muted">0</td></tr>`).join("")}</table></td></tr>` : "");
+        }).join("") +
+        `<tr class="total"><td>Total</td><td class="num">${fmt(fixedT)}</td><td class="num">${fmt(billedT)}</td><td></td><td></td></tr></tbody>`;
+      $("#teamTotals").querySelectorAll("tr[data-row]").forEach((tr) => tr.addEventListener("click", () => {
+        const n = tr.dataset.row;
+        openRows.has(n) ? openRows.delete(n) : openRows.add(n);
+        renderTeams();
+      }));
     }
 
     const box = $("#teams");
@@ -416,12 +479,13 @@
       el.className = "team";
       el.innerHTML = `
         <div class="team-head">
-          <h2>${esc(name)} <span class="muted small">· ${t.roster.length} seat${t.roster.length === 1 ? "" : "s"}${t.usage ? ` · usage ${esc(t.usage.period || monthName)} (uploaded ${new Date(t.usage.uploaded_at).toLocaleDateString()})` : ` · no usage uploaded for ${esc(monthName)}`}</span></h2>
-          <div class="inline-form" style="margin:0">
+          <h2 class="team-toggle" title="Show / hide">${openCards.has(name) ? "▾" : "▸"} ${esc(name)} <span class="muted small">· ${t.roster.length} seat${t.roster.length === 1 ? "" : "s"}${t.usage ? ` · usage ${esc(t.usage.period || monthName)} (uploaded ${new Date(t.usage.uploaded_at).toLocaleDateString()})` : ` · no usage uploaded for ${esc(monthName)}`}</span></h2>
+          <div class="inline-form team-actions${openCards.has(name) ? "" : " hidden"}" style="margin:0">
             <input type="file" accept=".csv,text/csv" hidden><button type="button" class="ghost upload">Upload usage CSV</button><button type="button" class="ghost paste">Paste members</button>${t.usage ? '<button type="button" class="link clear">Clear this month</button>' : ""}
             <button type="button" class="link del">Remove team</button>
           </div>
         </div>
+        <div class="team-body${openCards.has(name) ? "" : " hidden"}">
         <div class="fixed-line">
           <span class="tag ok">Fixed</span>
           ${fx ? `<b>${money(fx.amount, fx.currency)}/month</b> <span class="muted small">${esc(fx.note || "")}</span>` : '<span class="muted small">No monthly cost set</span>'}
@@ -432,7 +496,7 @@
           ${billed.length
             ? billed.map((c) => `<span>${money(c.amount, c.currency)} on ${esc(c.date.slice(5))}${c.ref ? ` <span class="muted small">${esc(c.ref)}</span>` : ""}</span>`).join(" · ")
               + (fx && billed.every((c) => c.currency === fx.currency) ? (() => { const d = billed.reduce((a, c) => a + c.amount, 0) - fx.amount; return Math.abs(d) > 1 ? ` <span class="tag warn">${d > 0 ? "+" : ""}${money(d, fx.currency)} vs fixed</span>` : ""; })() : "")
-            : `<span class="muted small">No invoice for ${esc(monthName)} yet. Upload it under Other charges (account = team name).</span>`}
+            : `<span class="muted small">No invoice for ${esc(monthName)} yet. Upload it under "Invoices &amp; charges" and link it to this team.</span>`}
         </div>
         <div class="paste-box hidden">
           <div class="muted small">Copy the <b>Members</b> list from claude.ai → Analytics (click <b>See all</b> first) and paste it here. Each email with the number next to it (Chats, Requests…) is picked up. Saved for ${esc(monthName)}.</div>
@@ -460,9 +524,11 @@
             }</td></tr>`).join("") : `<tr><td colspan="6" class="muted">Add seats on the left.</td></tr>`}</tbody>
           </table></div>
           </div>
+        </div>
         </div>`;
       box.appendChild(el);
-      const canvas = el.querySelector(".team-chart canvas");
+      el.querySelector(".team-toggle").addEventListener("click", () => { openCards.has(name) ? openCards.delete(name) : openCards.add(name); renderTeams(); });
+      const canvas = openCards.has(name) ? el.querySelector(".team-chart canvas") : null;
       if (canvas && typeof Chart !== "undefined") {
         const byReq = t.usage.hasActivity !== false;
         const data = rows.filter((r) => r.inRoster || (byReq ? r.requests : r.spend)).slice(0, 20);
@@ -671,9 +737,9 @@
   // ---------- tabs ----------
   function showTab(name) {
     document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-    $("#tab-spend").classList.toggle("hidden", name !== "spend");
-    $("#tab-accounts").classList.toggle("hidden", name !== "accounts");
-    $("#month").classList.toggle("hidden", name !== "spend");
+    for (const t of ["overview", "data", "accounts"]) $("#tab-" + t).classList.toggle("hidden", name !== t);
+    $("#month").classList.toggle("hidden", name === "accounts");
+    if (name === "overview" && chart) chart.resize();
     try { sessionStorage.setItem("dashTab", name); } catch {}
   }
   document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));

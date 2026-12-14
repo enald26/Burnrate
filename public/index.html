@@ -29,7 +29,8 @@
       <p class="muted" id="syncInfo">—</p>
     </div>
     <nav class="tabs" role="tablist">
-      <button type="button" class="tab active" data-tab="spend">Spend</button>
+      <button type="button" class="tab active" data-tab="overview">Overview</button>
+      <button type="button" class="tab" data-tab="data">Add data</button>
       <button type="button" class="tab" data-tab="accounts">Accounts</button>
     </nav>
     <div class="top-actions">
@@ -75,43 +76,55 @@
     </dialog>
   </div>
 
-  <div id="tab-spend" class="tabpane">
+  <div id="tab-overview" class="tabpane">
 
   <section class="kpis" id="kpis"></section>
 
+  <section class="grid2">
+    <div class="card">
+      <div class="card-head"><h2>Where the money went</h2><span class="muted" id="breakdownNote"></span></div>
+      <div class="table-wrap"><table id="breakdown"></table></div>
+    </div>
+    <div class="card" id="alertsCard">
+      <div class="card-head"><h2>Needs attention</h2></div>
+      <ul id="alerts" class="alerts"></ul>
+    </div>
+  </section>
+
   <section class="card">
-    <div class="card-head"><h2>Console spend per day</h2><span class="muted">USD per UTC day, from the Admin API and uploaded Console exports</span></div>
+    <div class="card-head"><h2>Console (API &amp; agents) per day</h2><span class="muted">USD per UTC day</span></div>
     <div class="chart-wrap"><canvas id="dailyChart"></canvas></div>
   </section>
 
-  <section class="card" id="alertsCard">
-    <div class="card-head"><h2>Flags</h2></div>
-    <ul id="alerts" class="alerts"></ul>
+  <section class="card">
+    <div class="card-head"><h2>Claude Team plans</h2><span class="muted">Click a row to see who's using it.</span></div>
+    <div class="table-wrap"><table id="teamTotals" class="team-totals"></table></div>
   </section>
 
-  <section class="grid2">
-    <div class="card">
-      <div class="card-head"><h2>By organization &amp; workspace</h2></div>
-      <div class="table-wrap"><table id="orgTable"></table></div>
+  <section class="card">
+    <div class="card-head">
+      <h2>Console by account &amp; key</h2>
+      <span class="muted">Cost per key is split from each day's workspace cost by token share.</span>
     </div>
-    <div class="card">
-      <div class="card-head"><h2>By model</h2></div>
+    <div class="table-wrap"><table id="orgTable"></table></div>
+    <details class="more">
+      <summary>Per API key</summary>
+      <div class="table-wrap"><table id="keyTable"></table></div>
+    </details>
+    <details class="more">
+      <summary>Per model</summary>
       <div class="table-wrap"><table id="modelTable"></table></div>
-    </div>
+    </details>
   </section>
+
+  </div>
+
+  <div id="tab-data" class="tabpane hidden">
 
   <section class="card">
     <div class="card-head">
-      <h2>By API key / person</h2>
-      <span class="muted">Cost per key is estimated: each day's workspace cost is split by the key's share of tokens.</span>
-    </div>
-    <div class="table-wrap"><table id="keyTable"></table></div>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <h2>Console uploads</h2>
-      <span class="muted">For Console accounts without an Admin key: export the CSV from the account's Cost page and upload it here. Re-uploading replaces those days.</span>
+      <h2>1 · Console exports</h2>
+      <span class="muted">Each Console account → Cost page → export CSV (MTD). Re-uploading replaces only those days.</span>
     </div>
     <form id="consoleForm" class="inline-form wrap">
       <input name="account" list="consoleAccounts" placeholder="Account (e.g. OTM Console)" required maxlength="80">
@@ -124,21 +137,8 @@
 
   <section class="card">
     <div class="card-head">
-      <h2>Claude Team plans</h2>
-      <span class="muted">Upload the spend CSV from each Team org's Analytics page. Seats with no usage are flagged.</span>
-    </div>
-    <div class="table-wrap"><table id="teamTotals" class="team-totals"></table></div>
-    <div id="teams"></div>
-    <form id="newTeamForm" class="inline-form">
-      <input name="name" placeholder="New team name" required maxlength="80">
-      <button type="submit" class="ghost">Add team</button>
-    </form>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <h2>Other charges (Vectorize, etc.)</h2>
-      <span class="muted">Type these in from the card statement. Same vendor + amount on the same day is flagged.</span>
+      <h2>2 · Invoices &amp; charges</h2>
+      <span class="muted">Drop invoice PDFs (Anthropic, Hindsight…) or type a charge from the card statement. Each charge can be linked to a Team plan.</span>
     </div>
     <div class="inline-form wrap">
       <input id="invoiceFiles" type="file" accept="application/pdf,.pdf" multiple hidden>
@@ -146,21 +146,36 @@
       <input id="invoiceAccount" placeholder="Account for these invoices (optional)" maxlength="80">
       <span class="muted small">Select several at once. Invoices already added are skipped.</span>
     </div>
-    <form id="chargeForm" class="inline-form wrap">
-      <input name="date" type="date" required>
-      <input name="vendor" placeholder="Vendor" value="Vectorize" required maxlength="60">
-      <input name="account" placeholder="Account / card" maxlength="80">
-      <input name="amount" type="number" step="0.01" placeholder="Amount" required>
-      <select name="currency"><option>CAD</option><option>USD</option></select>
-      <input name="note" placeholder="Note" maxlength="300">
-      <button type="submit">Add</button>
-    </form>
+    <details class="more">
+      <summary>Add a charge by hand</summary>
+      <form id="chargeForm" class="inline-form wrap">
+        <input name="date" type="date" required>
+        <input name="vendor" placeholder="Vendor" value="Vectorize (Hindsight)" required maxlength="60">
+        <input name="account" placeholder="Account / card" maxlength="80">
+        <input name="amount" type="number" step="0.01" placeholder="Amount" required>
+        <select name="currency"><option>CAD</option><option>USD</option></select>
+        <input name="note" placeholder="Note" maxlength="300">
+        <button type="submit">Add</button>
+      </form>
+    </details>
     <div class="table-wrap"><table id="chargeTable"></table></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>3 · Team plans</h2>
+      <span class="muted">Seats, fixed monthly cost and usage (CSV upload or paste from Analytics). Click a team to edit.</span>
+    </div>
+    <div id="teams"></div>
+    <form id="newTeamForm" class="inline-form">
+      <input name="name" placeholder="New team name" required maxlength="80">
+      <button type="submit" class="ghost">Add team</button>
+    </form>
   </section>
 
   </div>
 
-  <footer class="muted small">Console data refreshes every 6 hours. Team plan seat fees are fixed monthly charges and aren't included in Console spend.</footer>
+  <footer class="muted small">CAD figures for USD amounts are estimates (exchange rate, plus HST on Anthropic Console). Team plan fees are fixed monthly charges.</footer>
 </main>
 
 <script src="app.js"></script>
