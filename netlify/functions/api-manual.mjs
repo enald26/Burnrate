@@ -133,9 +133,17 @@ export default async (req) => {
       m.console[account] = { rows, uploads };
       break;
     }
-    case "deleteConsole":
-      delete m.console[str(body.account, 80)];
+    case "deleteConsole": {
+      // With a month: drop only that month's days. Without: drop the account.
+      const acct = str(body.account, 80);
+      const month = str(body.month, 7);
+      if (/^\d{4}-\d{2}$/.test(month) && m.console[acct]) {
+        m.console[acct].rows = m.console[acct].rows.filter((r) => !r.day.startsWith(month));
+        m.console[acct].uploads = (m.console[acct].uploads || []).filter((u) => !(u.from.startsWith(month) && u.to.startsWith(month)));
+        if (!m.console[acct].rows.length) delete m.console[acct];
+      } else delete m.console[acct];
       break;
+    }
     case "deleteTeam":
       delete m.teams[str(body.name, 80)];
       break;

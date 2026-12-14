@@ -664,14 +664,26 @@
 
   // ---------- console uploads ----------
   function renderConsoleUploads() {
+    const month = $("#month").value;
+    const monthName = $("#month").selectedOptions[0]?.textContent || month;
     const list = Object.entries(DATA.manual.console || {});
-    $("#consoleUploads").innerHTML = `<thead><tr><th>Account</th><th>Covers</th><th class="num">Total in file(s)</th><th>Last upload</th><th></th></tr></thead><tbody>` +
-      (list.length ? list.map(([name, c]) => {
-        const days = c.rows.map((r) => r.day).sort();
-        const last = (c.uploads || []).slice(-1)[0];
-        return `<tr><td>${esc(name)}</td><td>${days.length ? esc(days[0] + " to " + days[days.length - 1]) : "no usage"}</td><td class="num">${usd(c.rows.reduce((s, r) => s + r.usd, 0))}</td><td>${last ? esc(new Date(last.at).toLocaleString()) : ""}</td><td><button class="link" data-delc="${esc(name)}">Remove</button></td></tr>`;
-      }).join("") : `<tr><td colspan="5" class="muted">No Console files uploaded yet.</td></tr>`) + `</tbody>`;
-    $("#consoleUploads").querySelectorAll("[data-delc]").forEach((b) => b.addEventListener("click", () => { if (confirm(`Remove all uploaded data for ${b.dataset.delc}?`)) saveManual({ action: "deleteConsole", account: b.dataset.delc }); }));
+    const rowsHtml = list.map(([name, c]) => {
+      const rows = c.rows.filter((r) => r.day.startsWith(month));
+      const days = [...new Set(rows.map((r) => r.day))].sort();
+      const ups = (c.uploads || []).filter((u) => u.from <= `${month}-31` && u.to >= `${month}-01`);
+      const last = ups.slice(-1)[0];
+      if (!rows.length && !ups.length) return `<tr><td>${esc(name)}</td><td class="muted">nothing for ${esc(monthName)}</td><td></td><td></td><td></td></tr>`;
+      return `<tr><td>${esc(name)}</td>
+        <td>${days.length ? esc(days[0].slice(5) + " to " + days[days.length - 1].slice(5)) + ` <span class="muted small">(${days.length} day${days.length === 1 ? "" : "s"})</span>` : '<span class="muted">no usage</span>'}</td>
+        <td class="num">${usd(rows.reduce((s, r) => s + r.usd, 0))}</td>
+        <td>${last ? esc(new Date(last.at).toLocaleString()) : ""}</td>
+        <td><button class="link" data-delc="${esc(name)}">Remove ${esc(monthName)}</button></td></tr>`;
+    }).join("");
+    $("#consoleUploads").innerHTML = `<thead><tr><th>Account</th><th>Days in ${esc(monthName)}</th><th class="num">Spend</th><th>Last upload</th><th></th></tr></thead><tbody>` +
+      (list.length ? rowsHtml : `<tr><td colspan="5" class="muted">No Console files uploaded yet.</td></tr>`) + `</tbody>`;
+    $("#consoleUploads").querySelectorAll("[data-delc]").forEach((btn) => btn.addEventListener("click", () => {
+      if (confirm(`Remove ${btn.dataset.delc}'s data for ${monthName}? Other months stay.`)) saveManual({ action: "deleteConsole", account: btn.dataset.delc, month });
+    }));
   }
 
   $("#consoleForm").addEventListener("submit", (e) => {
