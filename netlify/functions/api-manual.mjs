@@ -17,6 +17,7 @@ export default async (req) => {
   m.teams ||= {};
   m.charges ||= [];
   m.console ||= {};
+  m.accounts ||= structuredClone(SEED_MANUAL.accounts);
 
   const str = (v, max = 200) => String(v ?? "").trim().slice(0, max);
 
@@ -50,6 +51,22 @@ export default async (req) => {
       m.lastBulk = { added, skipped };
       break;
     }
+    case "saveAccount": {
+      const a = body.account || {};
+      const clean = {
+        service: str(a.service, 60), name: str(a.name, 100), login: str(a.login, 120), url: str(a.url, 300),
+        role: str(a.role, 60), owner: str(a.owner, 80), access: str(a.access, 200), passwordIn: str(a.passwordIn, 120), notes: str(a.notes, 500),
+      };
+      if (!clean.name) return json({ error: "Account name required" }, 400);
+      if (clean.url && !/^https?:\/\//i.test(clean.url)) clean.url = "https://" + clean.url;
+      const i = m.accounts.findIndex((x) => x.id === a.id);
+      if (i >= 0) m.accounts[i] = { ...m.accounts[i], ...clean };
+      else m.accounts.push({ id: randomUUID(), ...clean });
+      break;
+    }
+    case "deleteAccount":
+      m.accounts = m.accounts.filter((x) => x.id !== body.id);
+      break;
     case "deleteCharge":
       m.charges = m.charges.filter((c) => c.id !== body.id);
       break;
@@ -71,6 +88,7 @@ export default async (req) => {
         else t.usageByMonth[month] = {
           uploaded_at: new Date().toISOString(),
           period: str(body.usage.period, 60),
+          hasActivity: body.usage.hasActivity !== false,
           rows: (body.usage.rows || []).slice(0, 2000).map((r) => ({
             email: str(r.email, 120).toLowerCase(), spend: Number(r.spend) || 0, tokens: Number(r.tokens) || 0,
             requests: Number(r.requests) || 0, former: !!r.former,

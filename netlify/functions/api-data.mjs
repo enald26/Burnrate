@@ -11,7 +11,7 @@ export default async (req) => {
   ]);
   return json({
     console: consoleData || { synced_at: null, orgs: [], errors: [], config: {} },
-    manual: manual || SEED_MANUAL,
+    manual: manual ? { ...manual, accounts: manual.accounts || SEED_MANUAL.accounts } : SEED_MANUAL,
   });
 };
 

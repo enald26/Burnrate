@@ -19,6 +19,7 @@
   let password = session.get();
   let DATA = null;
   let chart = null;
+  let teamCharts = [];
 
   async function api(path, opts = {}) {
     const res = await fetch(path, {
@@ -53,6 +54,9 @@
       $("#app").classList.remove("hidden");
       buildMonthPicker();
       render();
+      let tab = "spend";
+      try { tab = sessionStorage.getItem("dashTab") || "spend"; } catch {}
+      showTab(tab);
     } catch (e) {
       if (e.auth) showLogin(fromLogin ? "Wrong password." : "");
       else showLogin("Couldn't load data: " + e.message);
@@ -182,6 +186,7 @@
     const keyFlags = renderKeyTable(month);
     renderAlerts(allByDay, keyFlags, month);
     renderConsoleUploads();
+    renderAccounts();
     renderTeams();
     renderCharges(month);
   }
@@ -315,7 +320,7 @@
     // team seats without usage
     for (const [name, t0] of Object.entries(DATA.manual.teams || {})) {
       const u = teamUsage(t0, month);
-      if (!u) continue;
+      if (!u || u.hasActivity === false) continue;
       const t = { ...t0, usage: u };
       const used = new Set(t.usage.rows.filter((r) => r.spend > 0 || r.tokens > 0).map((r) => r.email));
       const unused = t.roster.filter((e) => !used.has(e));
@@ -348,6 +353,8 @@
     const month = $("#month").value;
     const monthName = $("#month").selectedOptions[0]?.textContent || month;
     const box = $("#teams");
+    teamCharts.forEach((c) => c.destroy());
+    teamCharts = [];
     box.innerHTML = "";
     for (const [name, t0] of Object.entries(teams)) {
       const t = { ...t0, usage: teamUsage(t0, month) };
@@ -371,13 +378,47 @@
             <textarea class="roster">${esc(t.roster.join("\n"))}</textarea>
             <button type="button" class="ghost save" style="margin-top:6px">Save seats</button>
           </div>
+          <div>
+          ${t.usage ? '<div class="team-chart"><canvas></canvas></div>' : ""}
           <div class="table-wrap"><table>
             <thead><tr><th>Member</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Extra spend</th><th>Products</th><th></th></tr></thead>
-            <tbody>${rows.length ? rows.map((r) => `<tr><td>${esc(r.email)}</td><td class="num">${r.requests ? r.requests.toLocaleString() : "—"}</td><td class="num">${r.tokens ? tok(r.tokens) : "—"}</td><td class="num">${r.spend ? usd(r.spend) : "—"}</td><td class="small muted">${esc((r.products || []).join(", "))}</td><td>${
-              !t.usage ? "" : !r.inRoster ? '<span class="tag warn">not on seat list</span>' : (r.requests || 0) > 0 && r.requests < 5 ? '<span class="tag warn">barely used</span>' : r.spend > 0 || r.tokens > 0 ? '<span class="tag ok">active</span>' : '<span class="tag warn">no usage</span>'
+            <tbody>${rows.length ? rows.map((r) => `<tr><td>${esc(r.email)}</td><td class="num">${r.requests ? r.requests.toLocaleString() : "—"}</td><td class="num">${r.tokens ? tok(r.tokens) : "—"}</td><td class="num">${r.spend ? usd(r.spend) : "—"}</td><td class="small muted wrap">${esc((r.products || []).join(", "))}</td><td>${
+              !t.usage ? "" : !r.inRoster ? '<span class="tag warn">not on seat list</span>'
+                : t.usage.hasActivity === false ? (r.spend > 0 ? '<span class="tag ok">extra spend</span>' : '<span class="muted small">no extra spend</span>')
+                : (r.requests || 0) > 0 && r.requests < 5 ? '<span class="tag warn">barely used</span>' : r.spend > 0 || r.tokens > 0 ? '<span class="tag ok">active</span>' : '<span class="tag warn">no usage</span>'
             }</td></tr>`).join("") : `<tr><td colspan="6" class="muted">Add seats on the left.</td></tr>`}</tbody>
           </table></div>
+          </div>
         </div>`;
+      box.appendChild(el);
+      const canvas = el.querySelector(".team-chart canvas");
+      if (canvas && typeof Chart !== "undefined") {
+        const byReq = t.usage.hasActivity !== false;
+        const data = rows.filter((r) => r.inRoster || (byReq ? r.requests : r.spend)).slice(0, 20);
+        const muted = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim();
+        const line = getComputedStyle(document.documentElement).getPropertyValue("--line").trim();
+        canvas.parentElement.style.height = Math.max(120, data.length * 22 + 40) + "px";
+        teamCharts.push(new Chart(canvas, {
+          type: "bar",
+          data: {
+            labels: data.map((r) => r.email.split("@")[0]),
+            datasets: [{
+              label: byReq ? "Requests" : "Extra spend (USD)",
+              data: data.map((r) => (byReq ? r.requests || 0 : +(r.spend || 0).toFixed(2))),
+              backgroundColor: data.map((r) => ((byReq ? r.requests : r.spend) ? PALETTE[0] : "#c9c6bd")),
+              borderRadius: 3, minBarLength: 2,
+            }],
+          },
+          options: {
+            indexAxis: "y", responsive: true, maintainAspectRatio: false, animation: false,
+            scales: {
+              x: { type: byReq ? "logarithmic" : "linear", min: byReq ? 0.8 : 0, ticks: { color: muted, maxRotation: 0, callback: (v) => byReq ? ([1, 10, 100, 1000, 10000, 100000].includes(v) ? (v >= 1000 ? v / 1000 + "k" : v) : "") : "$" + v }, grid: { color: line }, title: { display: true, text: byReq ? "Requests (log scale)" : "Extra spend, USD", color: muted } },
+              y: { ticks: { color: muted, autoSkip: false }, grid: { display: false } },
+            },
+            plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => byReq ? `${c.parsed.x.toLocaleString()} requests` : usd(c.parsed.x) } } },
+          },
+        }));
+      }
       const file = el.querySelector("input[type=file]");
       el.querySelector(".upload").addEventListener("click", () => file.click());
       file.addEventListener("change", () => file.files[0] && uploadCsv(name, file.files[0]));
@@ -387,7 +428,6 @@
         saveManual({ action: "saveTeam", name, roster });
       });
       el.querySelector(".del").addEventListener("click", () => { if (confirm(`Remove ${name}?`)) saveManual({ action: "deleteTeam", name }); });
-      box.appendChild(el);
     }
   }
 
@@ -430,9 +470,11 @@
           agg.set(email, a);
         }
         const period = (file.name.match(/(\d{4}-\d{2}-\d{2})-to-(\d{4}-\d{2}-\d{2})/) || []).slice(1).join(" to ") || file.name;
-        const fm = file.name.match(/(\d{4})-(\d{2})-\d{2}-to-/);
-        const month = fm ? `${fm[1]}-${fm[2]}` : $("#month").value;
-        saveManual({ action: "saveTeam", name: team, month, usage: { period, rows: [...agg.values()] } }).then((ok) => {
+        const fm = file.name.match(/(\d{4})-(\d{2})-\d{2}-to-(\d{4})-(\d{2})-\d{2}/);
+        const month = fm ? `${fm[3]}-${fm[4]}` : $("#month").value; // file the upload under the month it ends in
+        if (fm && `${fm[1]}-${fm[2]}` !== month) alert(`Heads up: this file covers ${period}, more than one month. It's saved under ${month}, but its numbers include earlier days. For accurate monthly numbers, export "MTD" (month to date) instead.`);
+        const hasActivity = !!reqCol || tokenCols.length > 0;
+        saveManual({ action: "saveTeam", name: team, month, usage: { period, hasActivity, rows: [...agg.values()] } }).then((ok) => {
           if (ok && $("#month").value !== month && [...$("#month").options].some((o) => o.value === month)) { $("#month").value = month; render(); }
         });
       },
@@ -514,6 +556,60 @@
     const f = e.target;
     saveManual({ action: "addCharge", date: f.date.value, vendor: f.vendor.value, account: f.account.value, amount: f.amount.value, currency: f.currency.value, note: f.note.value })
       .then((ok) => { if (ok) { f.amount.value = ""; f.note.value = ""; } });
+  });
+
+  // ---------- tabs ----------
+  function showTab(name) {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    $("#tab-spend").classList.toggle("hidden", name !== "spend");
+    $("#tab-accounts").classList.toggle("hidden", name !== "accounts");
+    $("#month").classList.toggle("hidden", name !== "spend");
+    try { sessionStorage.setItem("dashTab", name); } catch {}
+  }
+  document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+  // ---------- accounts ----------
+  function renderAccounts() {
+    const q = $("#acctFilter").value.trim().toLowerCase();
+    const list = (DATA.manual.accounts || []).filter((a) => !q || Object.values(a).join(" ").toLowerCase().includes(q))
+      .sort((a, b) => (a.service || "").localeCompare(b.service || "") || (a.name || "").localeCompare(b.name || ""));
+    const link = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? `<a href="${esc(x.href)}" target="_blank" rel="noopener noreferrer">${esc(x.host)}</a>` : esc(u); } catch { return esc(u); } };
+    $("#acctTable").innerHTML = `<thead><tr><th>Service</th><th>Account</th><th>Login email</th><th>Link</th><th>Role / plan</th><th>Owner</th><th>Who has access</th><th>Password stored in</th><th>Notes</th><th></th></tr></thead><tbody>` +
+      (list.length ? list.map((a) => `<tr>
+        <td>${esc(a.service)}</td><td><b>${esc(a.name)}</b></td>
+        <td>${a.login ? `${esc(a.login)} <button class="link small" data-copy="${esc(a.login)}">copy</button>` : '<span class="muted">—</span>'}</td>
+        <td>${a.url ? link(a.url) : ""}</td><td>${esc(a.role)}</td><td>${esc(a.owner)}</td><td class="wrap">${esc(a.access)}</td>
+        <td>${a.passwordIn ? esc(a.passwordIn) : '<span class="tag warn">not set</span>'}</td>
+        <td class="wrap small muted">${esc(a.notes)}</td>
+        <td><button class="link" data-edit="${esc(a.id)}">Edit</button> <button class="link" data-dela="${esc(a.id)}">Delete</button></td>
+      </tr>`).join("") : `<tr><td colspan="10" class="muted">No accounts${q ? " match" : ""}.</td></tr>`) + `</tbody>`;
+    $("#acctTable").querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "copied"; setTimeout(() => (b.textContent = "copy"), 1200); } catch {}
+    }));
+    $("#acctTable").querySelectorAll("[data-edit]").forEach((b) => b.addEventListener("click", () => openAccount(DATA.manual.accounts.find((x) => x.id === b.dataset.edit))));
+    $("#acctTable").querySelectorAll("[data-dela]").forEach((b) => b.addEventListener("click", () => {
+      const a = DATA.manual.accounts.find((x) => x.id === b.dataset.dela);
+      if (a && confirm(`Delete ${a.name}?`)) saveManual({ action: "deleteAccount", id: a.id });
+    }));
+  }
+  function openAccount(a) {
+    const f = $("#acctForm");
+    f.reset();
+    for (const k of ["id", "service", "name", "login", "url", "role", "owner", "access", "passwordIn", "notes"]) f[k].value = a?.[k] || "";
+    $("#acctTitle").textContent = a ? `Edit ${a.name}` : "Add account";
+    $("#acctDialog").showModal();
+  }
+  $("#acctFilter").addEventListener("input", renderAccounts);
+  $("#acctAdd").addEventListener("click", () => openAccount(null));
+  $("#acctCancel").addEventListener("click", () => $("#acctDialog").close());
+  $("#acctForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    // Guard: this field is for a location, not a password.
+    if (/^(?=.*\d)(?=.*[a-z])(?=.*[^a-z\d\s]).{8,}$/i.test(f.passwordIn.value) && !/\s/.test(f.passwordIn.value) &&
+        !confirm("That looks like an actual password. This field is meant for where the password is kept (e.g. \"Nightvault → Robuso\"). Save it anyway?")) return;
+    const account = Object.fromEntries(["id", "service", "name", "login", "url", "role", "owner", "access", "passwordIn", "notes"].map((k) => [k, f[k].value]));
+    if (await saveManual({ action: "saveAccount", account })) $("#acctDialog").close();
   });
 
   // ---------- invoice PDFs ----------
