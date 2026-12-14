@@ -504,7 +504,7 @@
           <span class="tag ${billed.length ? "ok" : "warn"}">Billed</span>
           ${billed.length
             ? billed.map((c) => `<span>${money(c.amount, c.currency)} on ${esc(c.date.slice(5))}${c.ref ? ` <span class="muted small">${esc(c.ref)}</span>` : ""}</span>`).join(" · ")
-              + (fx && billed.every((c) => c.currency === fx.currency) ? (() => { const d = billed.reduce((a, c) => a + c.amount, 0) - fx.amount; return Math.abs(d) > 1 ? ` <span class="tag warn">${d > 0 ? "+" : ""}${money(d, fx.currency)} vs fixed</span>` : ""; })() : "")
+              + (fx && !teamBillPending(name, t0, month) && billed.every((c) => c.currency === fx.currency) ? (() => { const d = billed.reduce((a, c) => a + c.amount, 0) - fx.amount; return Math.abs(d) > 1 ? ` <span class="tag warn">${d > 0 ? "+" : ""}${money(d, fx.currency)} vs fixed</span>` : ""; })() : "")
             : `<span class="muted small">No invoice for ${esc(monthName)} yet. Upload it under "Invoices &amp; charges" and link it to this team.</span>`}
         </div>
         <div class="paste-box hidden">
