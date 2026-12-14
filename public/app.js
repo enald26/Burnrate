@@ -356,6 +356,8 @@
   // "Big Wave Media" or "Verified Digital" → "Big Wave Media & Verified Digital".
   const norm = (x) => String(x || "").toLowerCase().replace(/\b(inc|llc|ltd|corp|co|team|organization|org)\b\.?/g, "").replace(/[^a-z0-9]+/g, " ").trim();
   function chargeTeam(c) {
+    if (c.team === "-") return null;
+    if (c.team && (DATA.manual.teams || {})[c.team]) return c.team;
     const acct = norm(c.account);
     if (!acct) return null;
     for (const name of Object.keys(DATA.manual.teams || {})) {
@@ -630,9 +632,14 @@
       (list.length ? list.map((c) => {
         const dup = counts.get(`${c.date}|${c.vendor.toLowerCase()}|${c.amount}|${c.currency}`) > 1;
         const tm = chargeTeam(c);
-        return `<tr><td>${esc(c.date)}</td><td>${esc(c.vendor)}</td><td>${esc(c.account)}${tm ? ` <span class="tag ok" title="Linked to this Team plan">${esc(tm)}</span>` : ""}</td><td class="num">${money(c.amount, c.currency)}</td><td>${esc(c.note)} ${dup ? '<span class="tag warn">duplicate?</span>' : ""}</td><td><button class="link" data-del="${esc(c.id)}">Delete</button></td></tr>`;
+        return `<tr><td>${esc(c.date)}</td><td>${esc(c.vendor)}</td><td>${esc(c.account)}<br><select class="team-pick small" data-charge="${esc(c.id)}" title="Which Team plan this charge belongs to">
+          <option value=""${!c.team ? " selected" : ""}>${tm && !c.team ? "Team: " + esc(tm) + " (auto)" : "Team: auto (none found)"}</option>
+          ${Object.keys(DATA.manual.teams || {}).map((n) => `<option value="${esc(n)}"${c.team === n ? " selected" : ""}>Team: ${esc(n)}</option>`).join("")}
+          <option value="-"${c.team === "-" ? " selected" : ""}>Not a team plan</option>
+        </select></td><td class="num">${money(c.amount, c.currency)}</td><td>${esc(c.note)} ${dup ? '<span class="tag warn">duplicate?</span>' : ""}</td><td><button class="link" data-del="${esc(c.id)}">Delete</button></td></tr>`;
       }).join("") : `<tr><td colspan="6" class="muted">No charges entered for this month.</td></tr>`) +
       [...totals].map(([k, v]) => `<tr class="total"><td colspan="3">${esc(k)} total</td><td class="num">${money(v, k.includes("USD") ? "USD" : "CAD")}</td><td colspan="2"></td></tr>`).join("") + `</tbody>`;
+    $("#chargeTable").querySelectorAll(".team-pick").forEach((sel) => sel.addEventListener("change", () => saveManual({ action: "setChargeTeam", id: sel.dataset.charge, team: sel.value })));
     $("#chargeTable").querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", () => { if (confirm("Delete this charge?")) saveManual({ action: "deleteCharge", id: b.dataset.del }); }));
   }
 

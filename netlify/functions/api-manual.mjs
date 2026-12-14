@@ -67,6 +67,14 @@ export default async (req) => {
     case "deleteAccount":
       m.accounts = m.accounts.filter((x) => x.id !== body.id);
       break;
+    case "setChargeTeam": {
+      // Manual link from a charge to a Team card. "" = automatic, "-" = not a team plan.
+      const c = m.charges.find((x) => x.id === body.id);
+      if (!c) return json({ error: "Charge not found" }, 404);
+      const team = str(body.team, 80);
+      if (team) c.team = team; else delete c.team;
+      break;
+    }
     case "deleteCharge":
       m.charges = m.charges.filter((c) => c.id !== body.id);
       break;
